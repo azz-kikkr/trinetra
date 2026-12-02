@@ -131,12 +131,14 @@ jobs:
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2)
           "$cft" --version
-          run chrome "$cft --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
+          # test VM only: Ubuntu 24.04's AppArmor blocks the sandbox of browsers it has no profile for
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          run chrome "$cft --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
       - name: Real Microsoft Edge (best effort; branded builds may refuse --load-extension)
         continue-on-error: true
         run: |
           microsoft-edge --version
-          TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
+          TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
 
@@ -171,4 +173,4 @@ jobs:
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
           mkdir -p "$HOME/Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts"
-          run chrome "'$cft' --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
+          run chrome "'$cft' --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"

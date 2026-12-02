@@ -1,19 +1,26 @@
-# Trinetra companion for Firefox
+# Trinetra browser companion
 
-Reports, per tab, which host names Firefox loaded and from which server address, to the
+One shared extension for Firefox (Manifest V2) and for Chrome, Edge, Brave and Chromium
+(Manifest V3), on Windows, Linux and macOS. Safari is not supported yet
+([why](../docs/COMPATIBILITY.md#safari-blocked)).
+
+Reports, per tab, which host names the browser loaded and from which server address, to the
 Trinetra app on this computer (native messaging). No URLs, paths, query strings,
 cookies, titles or page content; private windows are excluded.
 
 ## Install
 
 1. In Trinetra: About → *Show the welcome guide* → **Allow browsers to connect**. This
-   registers the small helper (`trinetra-browser-host`) for Firefox, Chrome, Edge and Brave, for
-   the current Windows user only (`HKCU\Software\…\NativeMessagingHosts\trinetra`).
-2. Build the extension folders: `powershell -ExecutionPolicy Bypass -File build.ps1` →
+   registers the small helper (`trinetra-browser-host`) for the current user only: on Windows in
+   `HKCU\Software\…\NativeMessagingHosts\trinetra`; on Linux and macOS as `trinetra.json` in
+   each browser's per-user native messaging folder. The helper reaches the app through a socket
+   in a folder only you can open.
+2. Build the extension folders: `powershell -ExecutionPolicy Bypass -File build.ps1` (Linux,
+   macOS: `sh build.sh`) →
    `dist\firefox` and `dist\chromium` (one shared `companion.js`; the app does all attribution).
 3. Firefox: install the signed `.xpi` (below). For development: `about:debugging` → *Load Temporary
    Add-on…* → `dist\firefox\manifest.json` (removed when Firefox restarts).
-4. Chrome, Edge, Brave: open `chrome://extensions` (`edge://extensions`, `brave://extensions`) →
+4. Chrome, Edge, Brave, Chromium: open `chrome://extensions` (`edge://extensions`, `brave://extensions`) →
    *Developer mode* → *Load unpacked* → `dist\chromium`. The manifest's public key fixes the ID
    `hpihkdnccobogdkjdecplgbceiolknjm`, which the helper allows. Unpacked extensions stay installed
    across restarts; the Chrome Web Store / Edge Add-ons are needed only for one-click installs.

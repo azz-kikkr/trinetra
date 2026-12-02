@@ -1,6 +1,6 @@
 [package]
 name = "trinetra-browser-host"
-version = "0.1.0"
+version = "0.2.0"
 description = "Native messaging host relaying the browser companion's reports to the local Trinetra app"
 edition.workspace = true
 license.workspace = true
