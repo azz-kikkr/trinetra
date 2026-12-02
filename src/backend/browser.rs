@@ -639,4 +639,74 @@ mod live {
         assert_eq!(snapshot.websites[0].site, "reddit.com");
         assert_eq!(snapshot.websites[0].third_party[0].host, "www.redditstatic.com");
     }
+
+    /// Real browser, real companion, real native messaging: registers the host for this user,
+    /// runs the command in `TRINETRA_BROWSER_CMD` (a browser with a temporary profile and the
+    /// companion loaded, opening https://example.com), and checks that the reports arrive,
+    /// carry the expected browser (`TRINETRA_BROWSER_KIND`) and are never attributed to another
+    /// browser. Registration is removed afterwards.
+    #[test]
+    #[ignore = "starts a real browser; set TRINETRA_BROWSER_CMD and TRINETRA_BROWSER_KIND"]
+    #[allow(clippy::print_stdout)]
+    fn browser_end_to_end_live() {
+        let command = std::env::var("TRINETRA_BROWSER_CMD").unwrap();
+        let kind = std::env::var("TRINETRA_BROWSER_KIND").unwrap();
+        let activity = Arc::new(Mutex::new(BrowserActivity::default()));
+        listen(activity.clone(), Arc::default()).unwrap();
+        let exe = if cfg!(windows) { "trinetra-browser-host.exe" } else { "trinetra-browser-host" };
+        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release").join(exe);
+        let dir = std::env::temp_dir().join("trinetra-browser-live");
+        register_hosts(&dir, &host).unwrap();
+        // Chrome for Testing reads its own folder; the test registers it there too
+        #[cfg(unix)]
+        if let Ok(home) = std::env::var("HOME") {
+            #[cfg(target_os = "macos")]
+            let cft = std::path::Path::new(&home).join("Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts");
+            #[cfg(not(target_os = "macos"))]
+            let cft = std::path::Path::new(&home).join(".config/google-chrome-for-testing/NativeMessagingHosts");
+            let _ = std::fs::create_dir_all(&cft);
+            let _ = std::fs::copy(dir.join("chromium.json"), cft.join(format!("{HOST_NAME}.json")));
+        }
+        #[cfg(windows)]
+        let child = Command::new("cmd").args(["/C", &command]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(unix)]
+        let child = {
+            use std::os::unix::process::CommandExt;
+            Command::new("sh").args(["-c", &command]).stdout(Stdio::null()).process_group(0).spawn().unwrap()
+        };
+        let started = Instant::now();
+        let mut seen = None;
+        while started.elapsed() < Duration::from_secs(90) {
+            thread::sleep(Duration::from_secs(2));
+            let a = activity.lock().unwrap();
+            if a.snapshot().websites.iter().any(|w| w.site == "example.com") {
+                seen = Some(
+                    a.seen
+                        .iter()
+                        .flat_map(|(ip, v)| v.iter().map(move |(h, b, _)| (*ip, h.clone(), *b)))
+                        .collect::<Vec<_>>(),
+                );
+                break;
+            }
+        }
+        // the whole tree: the launcher, the browser and its helpers
+        let pid = child.id().to_string();
+        #[cfg(windows)]
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).output();
+        #[cfg(unix)]
+        let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
+        unregister_hosts(&dir);
+        let seen = seen.expect("the companion's report for example.com never arrived");
+        println!("{kind}: {} host/address observations", seen.len());
+        for (ip, host, browser) in &seen {
+            println!("  {host} {ip} reported by {browser}");
+            assert_eq!(*browser, kind.as_str(), "report attributed to the wrong browser");
+        }
+        let (ip, host, _) = seen.iter().find(|(_, h, _)| h.ends_with("example.com")).unwrap().clone();
+        let window = (started, Instant::now() + Duration::from_secs(1));
+        assert_eq!(activity.lock().unwrap().hosts_for(ip, window.0, window.1, &kind), vec![host]);
+        for other in ["firefox", "chrome", "chromium", "edge", "brave"].into_iter().filter(|b| *b != kind) {
+            assert!(activity.lock().unwrap().hosts_for(ip, window.0, window.1, other).is_empty(), "{other}");
+        }
+    }
 }

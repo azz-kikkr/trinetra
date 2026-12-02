@@ -1,0 +1,76 @@
+# Platform compatibility (v0.2.0)
+
+**Validated** = exercised on a real system with real traffic and checked. **Limited** = works,
+with the limitation stated. **Not validated** = implemented and built, but not yet exercised on
+that platform. **Unavailable** = not provided. Compiling is not validation.
+
+Validation sources:
+- **Windows**: the founder's Windows 11 laptop (live end-to-end test and daily use of v0.1.0).
+- **Linux**: Ubuntu 24.04 GitHub-hosted VM (kernel 7.0), real network. Helpers are installed as
+  the DEB installs them, and the tests run as an ordinary user. This is headless: no interactive
+  desktop session.
+- **macOS**: macOS 15 Apple Silicon GitHub-hosted VM, real network, run as an ordinary user. No
+  interactive testing on a real Mac yet.
+
+| Capability | Windows 10/11 x64 | Linux (Ubuntu 24.04 x64) | macOS 12+ (Apple Silicon) |
+|---|---|---|---|
+| Live traffic per app | Validated | Validated (CI VM) | Validated (CI VM) |
+| Interface monitoring | Validated: default-route interface only | Validated (CI VM): default-route interface only | Validated (CI VM): default-route interface only |
+| Process attribution, socket table | Validated | Validated (CI VM): own user's processes only | Validated (CI VM): own user's processes only |
+| Process attribution, kernel-confirmed | Validated: ETW, only when started as administrator | Validated (CI VM): eBPF, outgoing TCP only; UDP and incoming connections use the socket table | Unavailable: no supported kernel event source without a system extension |
+| Short-lived connections | Limited: needs administrator rights (ETW) | Validated (CI VM): outgoing TCP | Limited: may show as unidentified |
+| Service attribution (DNS, TLS SNI, QUIC) | Validated | Validated (CI VM) | Validated (CI VM) |
+| Browser integration: Firefox | Validated (v0.1.0); not revalidated for v0.2.0 | Limited: host↔app socket validated (CI VM); browser not tested interactively | Limited: host↔app socket validated (CI VM); browser not tested interactively |
+| Browser integration: Chrome, Edge, Brave, Chromium | Implemented in v0.1.0; not revalidated for v0.2.0 | Not validated in a browser | Not validated in a browser |
+| Browser integration: Safari | n/a | n/a | Unavailable (see below) |
+| ASN intelligence (offline DB-IP Lite) | Validated | Validated (CI VM) | Validated (CI VM) |
+| BGP information, RPKI (RIPEstat, on request) | Validated | Not validated (platform-independent code) | Not validated (platform-independent code) |
+| Traceroute (on request) | Validated: `tracert` | Not validated: needs the `traceroute` package | Not validated: system `traceroute` |
+| Historical usage | Validated | Not validated (same SQLite code; CI tests pass) | Not validated (same SQLite code; CI tests pass) |
+| IPv4 and IPv6 | Validated | IPv4 validated (CI VM); IPv6 not available on the runner | IPv4 validated (CI VM); IPv6 not available on the runner |
+| Capture privileges | Npcap, installed by the user; the app runs as a normal user | `trinetra-capture` helper holds only `CAP_NET_RAW`; `trinetra-ebpf` only `CAP_BPF` and `CAP_PERFMON`. Both are limited to members of the `trinetra-capture` group; the app holds none | Read access to `/dev/bpf*` for the `access_bpf` group (ChmodBPF pattern), set up once with `capture-access.sh` |
+| Packages | NSIS installer (per user) | DEB; AppImage (capture helpers need the DEB or a manual setup) | DMG / .app, **not signed or notarized** |
+
+## Platform notes
+
+### Linux
+- Without group membership the app still starts. It shows how to enable capture and never asks
+  to run as root.
+- With eBPF, an outgoing TCP connection is confirmed from its establishment for about 30 seconds
+  and again when it closes. Long-lived flows in between fall back to the socket table (inferred).
+- Requires kernel BTF (`/sys/kernel/btf/vmlinux`), which Ubuntu, Fedora and Debian kernels
+  provide.
+- Firefox installed as a snap reaches the native host through the WebExtensions portal.
+- Network namespaces, VPN and virtual interfaces are not captured separately.
+
+### macOS
+- Process attribution uses the socket list for the user's own processes. Exact kernel
+  attribution would need a Network Extension, which needs Apple entitlements and a separately
+  approved system extension. It is not implemented.
+- The app is not signed or notarized: Gatekeeper blocks the first launch until it is allowed in
+  *System Settings → Privacy & Security*. Signing and notarization need an Apple Developer
+  Program membership (USD 99/year).
+
+### Safari: blocked
+Safari can't use the Firefox/Chromium companion unchanged:
+1. A Safari Web Extension must ship inside a signed macOS app. Its native messaging goes to that
+   app's extension handler, not to a registered stdio host. Reaching the Trinetra app needs an
+   App Group entitlement, which needs an Apple Developer Program team ID.
+2. The companion's core evidence is the server address of each request (`webRequest`
+   `details.ip`). Developer reports indicate Safari does not provide it. This has to be confirmed
+   on a real Mac before a Safari companion could be designed.
+3. There is no real Mac to validate on yet.
+
+What it needs: an Apple Developer Program membership (paid; not created without approval) and
+interactive access to a Mac.
+
+## Browser store distribution
+| Store | Status | Requirement |
+|---|---|---|
+| Mozilla Add-ons (unlisted signing) | Prepared (`sign-firefox.ps1`, passes `web-ext lint`); not published | Free AMO account and API keys from the founder |
+| Chrome Web Store (also serves Brave) | Not published | Developer registration, USD 5 one-time fee (needs approval) |
+| Microsoft Edge Add-ons | Not published | Free Partner Center developer account |
+| Safari | Blocked | See above |
+
+Until then, extensions are installed unpacked (Chromium browsers, developer mode) or as a
+temporary add-on (Firefox). The app labels them as such.

@@ -116,6 +116,27 @@ jobs:
           sudo useradd --create-home outsider
           if sudo -u outsider /usr/lib/Trinetra/trinetra-capture lo; then echo "outsider could capture" && exit 1; fi
           if sudo -u outsider /usr/lib/Trinetra/trinetra-ebpf; then echo "outsider could load eBPF" && exit 1; fi
+      - name: Browser host to app over the private socket
+        run: |
+          cargo build --release -p trinetra-browser-host
+          cargo test --release -p sniffnet --lib browser_host_live -- --ignored
+          stat -c '%a %n' "$XDG_RUNTIME_DIR/trinetra" 2>/dev/null || stat -c '%a %n' "$HOME/.local/share/trinetra"
+      - name: Real browsers with the companion (temporary profiles, virtual display)
+        run: |
+          sudo apt-get install -y xvfb >/dev/null
+          sh browser/build.sh
+          ext="$PWD/browser/dist"
+          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
+          firefox --version
+          run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
+          cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2)
+          "$cft" --version
+          run chrome "$cft --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
+      - name: Real Microsoft Edge (best effort; branded builds may refuse --load-extension)
+        continue-on-error: true
+        run: |
+          microsoft-edge --version
+          TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
 
@@ -133,5 +154,21 @@ jobs:
         run: |
           sudo sh packaging/macos/capture-access.sh install
           ls -l /dev/bpf0 /dev/bpf1
+      - name: Browser host to app over the private socket
+        run: |
+          cargo build --release -p trinetra-browser-host
+          cargo test --release -p sniffnet --lib browser_host_live -- --ignored
+          stat -f '%Lp %N' "$HOME/Library/Application Support/Trinetra"
       - name: Live end-to-end (ordinary user in access_bpf)
-        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture
+        run: |
+          ls -l /dev/bpf0 /dev/bpf1
+          sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture
+      - name: Real browsers with the companion (temporary profiles)
+        run: |
+          sh browser/build.sh
+          ext="$PWD/browser/dist"
+          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
+          run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
+          cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
+          mkdir -p "$HOME/Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts"
+          run chrome "'$cft' --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
