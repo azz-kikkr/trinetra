@@ -34,7 +34,8 @@ Validation sources:
 | Historical usage | Validated | Not validated (same SQLite code; CI tests pass) | Not validated (same SQLite code; CI tests pass) |
 | IPv4 and IPv6 | Validated | IPv4 validated (CI VM); IPv6 not available on the runner | IPv4 validated (CI VM); IPv6 not available on the runner |
 | Capture privileges | Npcap, installed by the user; the app runs as a normal user | `trinetra-capture` helper holds only `CAP_NET_RAW`; `trinetra-ebpf` only `CAP_BPF` and `CAP_PERFMON`. Both are limited to members of the `trinetra-capture` group; the app holds none | Read access to `/dev/bpf*` for the `access_bpf` group (ChmodBPF pattern), set up once with `capture-access.sh` |
-| Packages | NSIS installer (per user) | DEB; AppImage (capture helpers need the DEB or a manual setup) | DMG / .app, **not signed or notarized** |
+| Packages | NSIS installer (per user) | DEB validated: installed on a clean CI VM, which checked the group, 0750 ownership and capabilities, and launched the installed app. AppImage built, not validated; capture needs the DEB's helpers | DMG / .app built; app launched on the CI VM; **not signed or notarized** |
+| Interface | Validated | Rendered by the installed DEB on a virtual display (CI VM); not tested on a real desktop session | Rendered on the CI VM's desktop session |
 
 ## Platform notes
 

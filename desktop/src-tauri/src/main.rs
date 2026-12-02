@@ -130,6 +130,9 @@ fn fit_to_work_area(w: &tauri::WebviewWindow) {
     // without a window manager (some Linux sessions) the work area is reported as empty
     let area = monitor.work_area().size;
     let area = if area.width < 320 || area.height < 240 { *monitor.size() } else { area };
+    if area.width < 320 || area.height < 240 {
+        return; // geometry unknown: keep the configured size and position
+    }
     // never below the window's minimum size (640 x 440 logical pixels)
     let scale = monitor.scale_factor();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
