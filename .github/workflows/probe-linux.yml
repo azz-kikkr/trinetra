@@ -1,0 +1,18 @@
+name: probe-linux
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          uname -r
+          mount | grep -E "tracefs|debugfs" || true
+          stat -c '%A %U %n' /sys/kernel/tracing /sys/kernel/tracing/events 2>&1 || true
+          ls -l /sys/kernel/btf/vmlinux
+          cat /proc/sys/kernel/unprivileged_bpf_disabled /proc/sys/kernel/perf_event_paranoid
+          ls -l /sys/bus/event_source/devices/kprobe/type
+          sudo cat /sys/kernel/tracing/events/sock/inet_sock_set_state/format
+          sudo cat /sys/kernel/tracing/events/sock/inet_sock_set_state/id
+          sudo ls /sys/kernel/tracing/events/udp/ || true
