@@ -90,6 +90,7 @@ mod tests {
     use std::assert_matches;
 
     #[tokio::test]
+    #[ignore = "contacts GitHub's API (rate-limited on CI runners)"]
     async fn test_fetch_latest_release_from_github() {
         let result = is_newer_release_available_inner(6, 2).await;
         assert_matches!(
