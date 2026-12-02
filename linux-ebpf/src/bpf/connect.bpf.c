@@ -2,7 +2,8 @@
 // Which process opened each outgoing TCP connection (technique of BCC/libbpf-tools tcplife):
 // remember the process when a socket enters SYN_SENT (connect() runs in that process), report
 // the full address/port tuple when it becomes ESTABLISHED (the source port is assigned only
-// after SYN_SENT), and report again when it closes. Nothing else is read: no payloads.
+// after SYN_SENT), and report again when it closes, with the port remembered at ESTABLISHED
+// (the kernel releases it before CLOSE). Nothing else is read: no payloads.
 // Kernel structures are relocated with CO-RE against the running kernel's BTF.
 
 typedef signed char __s8;
@@ -50,6 +51,8 @@ struct sock {
 
 struct owner {
 	__u32 pid;
+	/* source port seen at ESTABLISHED; the kernel has released it by the time of CLOSE */
+	__u16 sport;
 	char comm[16];
 };
 
@@ -93,6 +96,10 @@ static __always_inline void report(struct sock *sk, struct owner *o, __u8 closed
 	__builtin_memcpy(e->comm, o->comm, sizeof(e->comm));
 	e->family = BPF_CORE_READ(sk, __sk_common.skc_family);
 	e->sport = BPF_CORE_READ(sk, __sk_common.skc_num);
+	if (closed)
+		e->sport = o->sport;
+	else
+		o->sport = e->sport;
 	e->dport_be = BPF_CORE_READ(sk, __sk_common.skc_dport);
 	e->closed = closed;
 	if (e->family == AF_INET) {
@@ -128,7 +135,9 @@ int handle_set_state(unsigned long long *ctx)
 	if (oldstate == TCP_SYN_SENT && newstate == TCP_ESTABLISHED) {
 		report(sk, o, 0);
 	} else if (newstate == TCP_CLOSE) {
-		report(sk, o, 1);
+		/* connections that never got established have no port left to report */
+		if (o->sport)
+			report(sk, o, 1);
 		bpf_map_delete_elem(&owners, &key);
 	}
 	return 0;

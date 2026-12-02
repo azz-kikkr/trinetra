@@ -126,6 +126,13 @@ jobs:
           sudo useradd --create-home outsider
           if sudo -u outsider /usr/lib/Trinetra/trinetra-capture lo; then echo "outsider could capture" && exit 1; fi
           if sudo -u outsider /usr/lib/Trinetra/trinetra-ebpf; then echo "outsider could load eBPF" && exit 1; fi
+      - name: eBPF helper reports the same tuple at connect and close
+        run: |
+          sg trinetra-capture -c "timeout 8 /usr/lib/Trinetra/trinetra-ebpf" > ebpf.out &
+          sleep 2; curl -s -o /dev/null -m 5 https://example.com; wait || true
+          cat ebpf.out
+          open=$(awk '$1=="C" && $3=="0" && $NF=="curl" {print $4, $5, $6, $7; exit}' ebpf.out)
+          test -n "$open" && grep -q "^C [0-9]* 1 $open curl$" ebpf.out
       - name: Browser host to app over the private socket
         run: |
           cargo build --release -p trinetra-browser-host
