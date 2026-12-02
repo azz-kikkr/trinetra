@@ -2,6 +2,7 @@ import type { NowSnapshot, Summary } from "./api";
 import { fetchSummary, formatBytes, formatRate, friendlyInterface, startOfToday } from "./api";
 import { AppRow, displayName, rateOf, totalOf, useStableRanking } from "./apps";
 import { networkRows, RankedList, serviceRows, usePoll } from "./Sections";
+import { text } from "./platform";
 
 interface Props {
   snapshot: NowSnapshot;
@@ -75,10 +76,7 @@ export function CaptureNotice({ s }: { s: NowSnapshot }) {
   return (
     <div className="notice" role="alert">
       <p>{s.message}</p>
-      <p className="subtle">
-        Trinetra uses the Npcap driver to see network activity. Make sure Npcap is
-        installed (it comes with Wireshark), then reopen the app.
-      </p>
+      <p className="subtle">{text.captureNotice}</p>
     </div>
   );
 }
@@ -173,7 +171,7 @@ export default function Now({ snapshot: s, icons, appName, onOpenApp, onOpenServ
         </div>
         <Figure label="Today" value={formatBytes(total)} note={today ? `↓ ${formatBytes(today.bytesIn)} · ↑ ${formatBytes(today.bytesOut)}` : ""} />
         <Figure
-          label="Windows and system"
+          label={text.system}
           value={formatBytes(today?.windowsBytes ?? 0)}
           note={share(today?.windowsBytes ?? 0, total)}
         />

@@ -3,6 +3,7 @@ import type { NowSnapshot } from "./api";
 import { browsersConnected, connectBrowsers, fetchBrowser } from "./api";
 import photo from "./assets/kulshan.jpg";
 import { usePoll } from "./Sections";
+import { text } from "./platform";
 
 const STEPS = ["Welcome", "Seeing network activity", "Your browser", "Ready"];
 
@@ -49,21 +50,17 @@ export default function Welcome({ snapshot, onDone }: { snapshot: NowSnapshot | 
                 {capture === "running" ? "✓ Network capture is working" : capture === "failed" ? "Network capture isn’t available" : "Starting…"}
               </span>
               <span className="subtle">
-                {capture === "failed"
-                  ? "Trinetra reads traffic through Npcap, the packet capture driver also used by Wireshark. Install Npcap from npcap.com, then reopen this app."
-                  : "Trinetra reads traffic through Npcap, the packet capture driver also used by Wireshark. It only reads; it never changes your traffic."}
+                {capture === "failed" ? text.captureFix : text.captureWorks}
               </span>
             </span>
           </li>
           <li className="plain-row">
             <span className="plain-main">
               <span className="app-name">
-                {snapshot?.kernelAttribution ? "✓ Exact app identification" : "App identification from Windows’ connection list"}
+                {snapshot?.kernelAttribution ? "✓ Exact app identification" : text.connectionList}
               </span>
               <span className="subtle">
-                {snapshot?.kernelAttribution
-                  ? "Windows reports which app opened each connection."
-                  : "Most apps are identified by matching connections to Windows’ list of open connections. Starting Trinetra as administrator lets Windows report the app for every connection, including very short ones."}
+                {snapshot?.kernelAttribution ? text.exact : text.fallback}
               </span>
             </span>
           </li>
@@ -94,7 +91,7 @@ export default function Welcome({ snapshot, onDone }: { snapshot: NowSnapshot | 
                 {registered ? "✓ Browsers can reach Trinetra" : connecting ? "Connecting…" : "Allow browsers to connect"}
               </button>
               {connectError && <p className="notice">{connectError}</p>}
-              <p className="subtle">Lets Firefox, Chrome, Edge and Brave start the companion’s small helper, for your Windows account only.</p>
+              <p className="subtle">Lets Firefox, Chrome, Edge and Brave start the companion’s small helper, {text.account}.</p>
             </li>
             <li>
               Add the companion to your browser:

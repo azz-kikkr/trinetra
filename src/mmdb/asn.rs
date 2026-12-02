@@ -64,5 +64,41 @@ mod tests {
         }
     }
 
+    /// IPinfo-style ASN database (`asn` as text, `as_name`); synthetic documentation data.
+    #[test]
+    fn test_get_asn_with_custom_ipinfo_single_reader() {
+        let path = String::from("resources/test/synthetic_asn.mmdb");
+        for reader in [MmdbReader::from(&path, ASN_MMDB), MmdbReader::from(&path, &[])] {
+            assert!(matches!(reader, MmdbReader::Custom(_)));
+            let res = get_asn(&IpAddr::from([192, 0, 2, 28]), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS64496", "Example Transit Inc."));
+            let res = get_asn(&IpAddr::from([198, 51, 100, 0]), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS64511", "Documentation Hosting, a.s."));
+            let res = get_asn(&IpAddr::from_str("2001:db8:1::5").unwrap(), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS65536", "Example IPv6 Network"));
+            for unknown in ["127.0.0.1", "::1", "203.0.113.1"] {
+                let res = get_asn(&IpAddr::from_str(unknown).unwrap(), &reader);
+                assert_eq!((res.code.as_str(), res.name.as_str()), ("", ""), "{unknown}");
+            }
+        }
+    }
 
+    /// IPinfo-style combined ("lite") database: ASN and country in one record.
+    #[test]
+    fn test_get_asn_with_custom_ipinfo_combined_reader() {
+        let path = String::from("resources/test/synthetic_lite.mmdb");
+        for reader in [MmdbReader::from(&path, ASN_MMDB), MmdbReader::from(&path, &[])] {
+            assert!(matches!(reader, MmdbReader::Custom(_)));
+            let res = get_asn(&IpAddr::from([203, 0, 113, 1]), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS64500", "Lite Example One"));
+            let res = get_asn(&IpAddr::from([203, 0, 113, 200]), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS64501", "Lite Example Two, Ltd."));
+            let res = get_asn(&IpAddr::from_str("2001:db8:2::1").unwrap(), &reader);
+            assert_eq!((res.code.as_str(), res.name.as_str()), ("AS64502", "Lite Example IPv6"));
+            for unknown in ["127.0.0.1", "::1"] {
+                let res = get_asn(&IpAddr::from_str(unknown).unwrap(), &reader);
+                assert_eq!((res.code.as_str(), res.name.as_str()), ("", ""), "{unknown}");
+            }
+        }
+    }
 }

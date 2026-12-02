@@ -101,6 +101,8 @@ fn unmap(ip: IpAddr) -> IpAddr {
     }
 }
 
+// filled only by platform collectors (ETW on Windows so far)
+#[cfg_attr(not(windows), allow(dead_code))]
 struct FlowEntry {
     process: Process,
     first_seen: Instant,
@@ -111,6 +113,7 @@ struct FlowEntry {
 /// Max distance between kernel observation and captured activity for a match.
 const MATCH_WINDOW: Duration = Duration::from_secs(30);
 /// Entries idle for longer are purged.
+#[cfg_attr(not(windows), allow(dead_code))]
 const RETENTION: Duration = Duration::from_secs(300);
 
 /// Socket activity observed by a platform collector.
@@ -120,6 +123,7 @@ pub struct FlowTable {
 }
 
 impl FlowTable {
+    #[cfg_attr(not(windows), allow(dead_code))]
     /// Record socket activity (send/receive/connect/accept) or a disconnect.
     pub fn record(&self, key: FlowKey, process: Process, closed: bool) {
         let now = Instant::now();

@@ -193,7 +193,7 @@ impl CaptureType {
             Ok(cap) => Ok(Self::Live(cap)),
             // without capture rights, the restricted helper streams the interface to us
             #[cfg(target_os = "linux")]
-            Err(e) if pcap_out_path.is_none() => crate::networking::capture_helper::open(&device.get_name())
+            Err(e) if pcap_out_path.is_none() => crate::networking::capture_helper::open(device.get_name())
                 .map(Self::Offline)
                 .map_err(|helper| format!("{helper} ({e})")),
             Err(e) => Err(e.to_string()),

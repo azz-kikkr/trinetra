@@ -5,7 +5,8 @@
       "dmg"
     ],
     "resources": {
-      "../../target/release/trinetra-browser-host": "trinetra-browser-host"
+      "../../target/release/trinetra-browser-host": "trinetra-browser-host",
+      "../../packaging/macos/capture-access.sh": "capture-access.sh"
     },
     "macOS": {
       "minimumSystemVersion": "12.0"

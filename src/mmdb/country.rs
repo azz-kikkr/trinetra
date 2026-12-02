@@ -60,5 +60,30 @@ mod tests {
         }
     }
 
+    /// IPinfo-style location database (`country_code`); synthetic documentation data.
+    #[test]
+    fn test_get_country_with_custom_ipinfo_single_reader() {
+        let path = String::from("resources/test/synthetic_location.mmdb");
+        for reader in [MmdbReader::from(&path, COUNTRY_MMDB), MmdbReader::from(&path, &[])] {
+            assert!(matches!(reader, MmdbReader::Custom(_)));
+            assert_eq!(get_country(&IpAddr::from([192, 0, 2, 1]), &reader), Country::CA);
+            assert_eq!(get_country(&IpAddr::from([198, 51, 100, 7]), &reader), Country::JP);
+            assert_eq!(get_country(&IpAddr::from_str("2001:db8:1::1").unwrap(), &reader), Country::DE);
+            assert_eq!(get_country(&IpAddr::from([127, 0, 0, 1]), &reader), Country::ZZ);
+            assert_eq!(get_country(&IpAddr::from_str("::1").unwrap(), &reader), Country::ZZ);
+        }
+    }
 
+    /// IPinfo-style combined ("lite") database: the country comes from the same record as the ASN.
+    #[test]
+    fn test_get_country_with_custom_ipinfo_combined_reader() {
+        let path = String::from("resources/test/synthetic_lite.mmdb");
+        for reader in [MmdbReader::from(&path, COUNTRY_MMDB), MmdbReader::from(&path, &[])] {
+            assert!(matches!(reader, MmdbReader::Custom(_)));
+            assert_eq!(get_country(&IpAddr::from([203, 0, 113, 1]), &reader), Country::US);
+            assert_eq!(get_country(&IpAddr::from([203, 0, 113, 129]), &reader), Country::IN);
+            assert_eq!(get_country(&IpAddr::from_str("2001:db8:2::9").unwrap(), &reader), Country::FR);
+            assert_eq!(get_country(&IpAddr::from([127, 0, 0, 1]), &reader), Country::ZZ);
+        }
+    }
 }
