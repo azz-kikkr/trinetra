@@ -84,7 +84,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           sudo apt-get update
-          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libcap2-bin
+          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libcap2-bin libasound2-dev libfontconfig1-dev libssl-dev curl
       - name: Build helpers and live tests
         run: |
           cargo build --release -p trinetra-capture -p trinetra-ebpf
@@ -104,4 +104,4 @@ jobs:
           if sudo -u outsider /usr/lib/Trinetra/trinetra-capture lo; then echo "outsider could capture" && exit 1; fi
           if sudo -u outsider /usr/lib/Trinetra/trinetra-ebpf; then echo "outsider could load eBPF" && exit 1; fi
       - name: Live end-to-end (ordinary user in the group)
-        run: sg trinetra-capture -c "cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"

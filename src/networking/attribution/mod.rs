@@ -178,7 +178,6 @@ pub enum CollectorStatus {
 }
 
 /// Platform collector, started once per process on first use.
-#[cfg_attr(test, allow(dead_code))]
 pub fn collector() -> &'static (Option<Arc<FlowTable>>, CollectorStatus) {
     static COLLECTOR: OnceLock<(Option<Arc<FlowTable>>, CollectorStatus)> = OnceLock::new();
     COLLECTOR.get_or_init(|| {

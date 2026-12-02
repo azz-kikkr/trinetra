@@ -54,9 +54,13 @@ impl ProgramLookup {
     ) -> Self {
         #[cfg(not(test))]
         let (flow_table, collector_status) = crate::networking::attribution::collector().clone();
+        // unit tests stay deterministic; live tests opt in to the real kernel collector
         #[cfg(test)]
-        let (flow_table, collector_status) =
-            (None, CollectorStatus::Unavailable("tests".to_string()));
+        let (flow_table, collector_status) = if std::env::var_os("TRINETRA_LIVE_COLLECTOR").is_some() {
+            crate::networking::attribution::collector().clone()
+        } else {
+            (None, CollectorStatus::Unavailable("tests".to_string()))
+        };
         Self {
             port_tx,
             program_rx,

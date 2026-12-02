@@ -1222,7 +1222,7 @@ mod monitor_live {
         println!("services: {}", first.service_identification);
         assert_eq!(first.state, MonitorState::Running);
         for url in ["https://example.com", "https://www.wikipedia.org", "http://example.org"] {
-            let ok = std::process::Command::new("curl").args(["-s", "-o", "/dev/null", "-m", "10", url]).status();
+            let ok = std::process::Command::new("curl").args(["-s", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-m", "10", url]).status();
             println!("curl {url}: {ok:?}");
         }
         std::thread::sleep(Duration::from_secs(6));
