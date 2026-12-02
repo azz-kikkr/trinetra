@@ -69,6 +69,13 @@ Safari can't use the Firefox/Chromium companion unchanged:
 What it needs: an Apple Developer Program membership (paid; not created without approval) and
 interactive access to a Mac.
 
+## Browser companion limits (all platforms)
+- Requests a browser makes while it is still starting, before the companion's background script
+  runs, are not reported (seen with Chromium's Manifest V3 service worker on macOS). Those
+  connections fall back to DNS and TLS evidence.
+- Per-tab byte counts are not exact: browsers share connections between tabs (HTTP/2, HTTP/3),
+  so shared bytes are shown as shared.
+
 ## Browser store distribution
 | Store | Status | Requirement |
 |---|---|---|

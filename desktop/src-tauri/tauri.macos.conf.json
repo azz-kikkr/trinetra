@@ -11,5 +11,19 @@
     "macOS": {
       "minimumSystemVersion": "12.0"
     }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Trinetra",
+        "width": 1080,
+        "height": 720,
+        "minWidth": 640,
+        "minHeight": 440,
+        "backgroundColor": "#141c2b",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-sync --no-pings",
+        "theme": "Dark"
+      }
+    ]
   }
 }

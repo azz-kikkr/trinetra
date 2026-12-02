@@ -70,8 +70,18 @@ jobs:
         run: |
           app=target/release/trinetra
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get install -y xvfb imagemagick >/dev/null
-            xvfb-run -s "-screen 0 1280x800x24" sh -c "$app & sleep 20; import -window root screenshot-linux.png; kill %1" || true
+            sudo apt-get install -y xvfb imagemagick x11-utils >/dev/null
+            cat > shot.sh <<'SH'
+          RUST_BACKTRACE=1 "$1" > app.log 2>&1 &
+          pid=$!
+          sleep 25
+          if kill -0 $pid 2>/dev/null; then echo "app running"; else wait $pid; echo "app exited: $?"; fi
+          xwininfo -root -tree | grep -i trinetra || echo "no Trinetra window"
+          import -window root screenshot-linux.png
+          kill $pid 2>/dev/null || true
+          cat app.log | tail -30
+          SH
+            xvfb-run -a -s "-screen 0 1280x800x24" sh shot.sh "$app" || true
           else
             ($app &) ; sleep 20; screencapture -x screenshot-macos.png || true; pkill -f target/release/trinetra || true
           fi
@@ -126,6 +136,8 @@ jobs:
           sudo apt-get install -y xvfb >/dev/null
           sh browser/build.sh
           ext="$PWD/browser/dist"
+          # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
+          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
           run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           firefox --version
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
@@ -135,13 +147,14 @@ jobs:
           # test VM only: Ubuntu 24.04's AppArmor blocks the sandbox of browsers it has no profile for
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           profile=$(mktemp -d)
-          run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com" "$profile"
+          run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
       - name: Real Microsoft Edge (best effort; branded builds may refuse --load-extension)
         continue-on-error: true
         run: |
           microsoft-edge --version
+          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
           profile=$(mktemp -d)
-          TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
+          TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium $later" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
 
@@ -172,8 +185,10 @@ jobs:
         run: |
           sh browser/build.sh
           ext="$PWD/browser/dist"
+          # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
+          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
           run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
           profile=$(mktemp -d)
-          run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com" "$profile"
+          run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
