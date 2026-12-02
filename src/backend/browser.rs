@@ -621,21 +621,32 @@ mod live {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
+    /// The host keeps running while the app is absent and reaches the app once it starts
+    /// (the order after a reboot, or after the app is restarted while the browser stays open).
     #[test]
     #[ignore = "needs target/release/trinetra-browser-host and a free socket name"]
     fn browser_host_live() {
-        let activity = Arc::new(Mutex::new(BrowserActivity::default()));
-        listen(activity.clone(), Arc::default()).unwrap();
         let host = concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/trinetra-browser-host");
         let mut child = Command::new(host).stdin(Stdio::piped()).spawn().unwrap();
-        let message = br#"{"v":1,"kind":"activity","requests":[{"tabId":1,"site":"www.reddit.com","host":"www.redditstatic.com","ip":"151.101.1.140","requests":2,"cached":0,"bytesIn":1200,"bytesOut":300}]}"#;
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(&u32::try_from(message.len()).unwrap().to_le_bytes()).unwrap();
-        stdin.write_all(message).unwrap();
+        let mut send = |message: &[u8]| {
+            stdin.write_all(&u32::try_from(message.len()).unwrap().to_le_bytes()).unwrap();
+            stdin.write_all(message).unwrap();
+            stdin.flush().unwrap();
+        };
+        // the app isn't listening yet: dropped, and the host must stay up
+        send(br#"{"v":1,"kind":"activity","requests":[{"tabId":1,"site":"example.org","host":"example.org","ip":"192.0.2.7","requests":1,"cached":0,"bytesIn":10,"bytesOut":10}]}"#);
+        thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "host exited while the app was absent");
+        let activity = Arc::new(Mutex::new(BrowserActivity::default()));
+        listen(activity.clone(), Arc::default()).unwrap();
+        send(br#"{"v":1,"kind":"activity","requests":[{"tabId":1,"site":"www.reddit.com","host":"www.redditstatic.com","ip":"151.101.1.140","requests":2,"cached":0,"bytesIn":1200,"bytesOut":300}]}"#);
+        drop(send);
         drop(stdin);
         child.wait().unwrap();
         thread::sleep(Duration::from_millis(300));
         let snapshot = activity.lock().unwrap().snapshot();
+        assert_eq!(snapshot.websites.len(), 1, "only the message sent after the app started");
         assert_eq!(snapshot.websites[0].site, "reddit.com");
         assert_eq!(snapshot.websites[0].third_party[0].host, "www.redditstatic.com");
     }
