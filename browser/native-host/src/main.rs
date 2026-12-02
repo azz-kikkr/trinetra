@@ -8,16 +8,34 @@
 
 use std::io::{Read, Write};
 
+use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
-use interprocess::local_socket::{GenericNamespaced, Stream, ToNsName};
 
 /// Must match `trinetra_core::backend::browser::SOCKET_NAME`.
+#[cfg(windows)]
 const SOCKET_NAME: &str = "trinetra.browser";
 /// Browsers cap messages to native hosts at 4 GB; the companion's are far smaller.
 const MAX_MESSAGE: usize = 1 << 20;
 
+#[cfg(windows)]
 fn connect() -> Option<Stream> {
+    use interprocess::local_socket::{GenericNamespaced, ToNsName};
     Stream::connect(SOCKET_NAME.to_ns_name::<GenericNamespaced>().ok()?).ok()
+}
+
+/// Must match `trinetra_core::backend::browser::socket_path` (a folder only this user can open).
+#[cfg(unix)]
+fn connect() -> Option<Stream> {
+    use interprocess::local_socket::{GenericFilePath, ToFsName};
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let dir = home.map(|h| h.join("Library/Application Support/Trinetra"));
+    #[cfg(not(target_os = "macos"))]
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|d| std::path::PathBuf::from(d).join("trinetra"))
+        .or_else(|| home.map(|h| h.join(".local/share/trinetra")));
+    let path = dir?.join("browser.sock");
+    Stream::connect(path.as_path().to_fs_name::<GenericFilePath>().ok()?).ok()
 }
 
 fn main() {

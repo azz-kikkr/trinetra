@@ -13,13 +13,31 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::traits::ListenerExt as _;
-use interprocess::local_socket::{GenericNamespaced, ListenerOptions, ToNsName};
+use interprocess::local_socket::ListenerOptions;
+#[cfg(windows)]
+use interprocess::local_socket::{GenericNamespaced, ToNsName};
 use serde::{Deserialize, Serialize};
 
 use super::services;
 
-/// Must match the native host's `SOCKET_NAME`.
+/// Must match the native host's `SOCKET_NAME` (Windows named pipe).
 pub const SOCKET_NAME: &str = "trinetra.browser";
+
+/// Linux and macOS: a socket file in a folder only this user can open (never an abstract or
+/// shared-/tmp socket, which other local users could take over or connect to). Must match the
+/// native host's `socket_path`.
+#[cfg(unix)]
+#[must_use]
+pub fn socket_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let dir = home.map(|h| h.join("Library/Application Support/Trinetra"));
+    #[cfg(not(target_os = "macos"))]
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|d| std::path::PathBuf::from(d).join("trinetra"))
+        .or_else(|| home.map(|h| h.join(".local/share/trinetra")));
+    dir.map(|d| d.join("browser.sock"))
+}
 /// Native messaging host name used by the companion extensions.
 const HOST_NAME: &str = "trinetra";
 pub const FIREFOX_EXTENSION_ID: &str = "companion@trinetra.app";
@@ -29,11 +47,14 @@ pub const CHROMIUM_EXTENSION_ID: &str = "hpihkdnccobogdkjdecplgbceiolknjm";
 /// The browser a process belongs to, for matching companion reports to that browser's connections.
 #[must_use]
 pub fn browser_of_process(stem: &str) -> Option<&'static str> {
+    // Windows and Linux executable names, then macOS bundle executables (network work runs in
+    // the "… Helper" processes of Chromium browsers)
     match stem.to_ascii_lowercase().as_str() {
-        "firefox" => Some("firefox"),
-        "chrome" => Some("chrome"),
-        "msedge" => Some("edge"),
-        "brave" => Some("brave"),
+        "firefox" | "firefox-bin" | "firefox-esr" => Some("firefox"),
+        "chrome" | "google chrome" | "google chrome helper" => Some("chrome"),
+        "chromium" | "chromium-browser" | "chromium helper" => Some("chromium"),
+        "msedge" | "microsoft edge" | "microsoft edge helper" => Some("edge"),
+        "brave" | "brave browser" | "brave browser helper" => Some("brave"),
         _ => None,
     }
 }
@@ -44,6 +65,7 @@ fn browser_kind(name: Option<&str>) -> Option<&'static str> {
         "chrome" => Some("chrome"),
         "edge" => Some("edge"),
         "brave" => Some("brave"),
+        "chromium" => Some("chromium"),
         _ => None,
     }
 }
@@ -453,8 +475,20 @@ fn unregister(target: &str) {
 /// # Errors
 /// When the socket name is invalid or already in use by another process.
 pub fn listen(activity: Arc<Mutex<BrowserActivity>>, paused: Arc<AtomicBool>) -> std::io::Result<()> {
-    let name = SOCKET_NAME.to_ns_name::<GenericNamespaced>()?;
-    let listener = ListenerOptions::new().name(name).create_sync()?;
+    #[cfg(windows)]
+    let listener = ListenerOptions::new().name(SOCKET_NAME.to_ns_name::<GenericNamespaced>()?).create_sync()?;
+    #[cfg(unix)]
+    let listener = {
+        use interprocess::local_socket::{GenericFilePath, ToFsName};
+        use std::os::unix::fs::PermissionsExt;
+        let path = socket_path().ok_or_else(|| std::io::Error::other("no home folder"))?;
+        let dir = path.parent().ok_or_else(|| std::io::Error::other("no socket folder"))?;
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        // a socket file left by a previous run in our private folder
+        let _ = std::fs::remove_file(&path);
+        ListenerOptions::new().name(path.as_path().to_fs_name::<GenericFilePath>()?).create_sync()?
+    };
     thread::Builder::new()
         .name("browser_companion".to_string())
         .spawn(move || {
@@ -498,6 +532,25 @@ fn read_messages(stream: impl Read, activity: &Mutex<BrowserActivity>, paused: &
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_processes_are_recognised_on_every_platform_and_kept_apart() {
+        for (stem, kind) in [
+            ("firefox", "firefox"),
+            ("firefox-bin", "firefox"),
+            ("chrome", "chrome"),
+            ("Google Chrome Helper", "chrome"),
+            ("chromium-browser", "chromium"),
+            ("msedge", "edge"),
+            ("Microsoft Edge Helper", "edge"),
+            ("brave", "brave"),
+            ("Brave Browser Helper", "brave"),
+        ] {
+            assert_eq!(browser_of_process(stem), Some(kind), "{stem}");
+        }
+        assert_eq!(browser_of_process("Safari"), None);
+        assert_eq!(browser_of_process("python3"), None);
+    }
 
     fn apply(a: &mut BrowserActivity, json: &str) {
         a.apply(serde_json::from_str(json).unwrap(), "firefox", Instant::now());

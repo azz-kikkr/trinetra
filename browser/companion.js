@@ -11,7 +11,9 @@ const BROWSER =
       ? "brave"
       : (globalThis.navigator?.userAgentData?.brands ?? []).some((b) => /Edge/.test(b.brand))
         ? "edge"
-        : "chrome";
+        : (globalThis.navigator?.userAgentData?.brands ?? []).some((b) => /Google Chrome/.test(b.brand))
+          ? "chrome"
+          : "chromium";
 const HOST = "trinetra";
 const FLUSH_MS = 2000;
 const CONTEXT_MS = 30000; // resend tabs and recent hosts, so a restarted app recovers its context
