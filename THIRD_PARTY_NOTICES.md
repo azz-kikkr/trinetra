@@ -60,7 +60,8 @@ React and React DOM (MIT), `@tauri-apps/api` (Apache-2.0 OR MIT).
 ## System web views
 The interface is rendered by the platform's web view, which Trinetra does not bundle: on Windows
 the Microsoft Edge WebView2 Runtime (installed with Windows 11; the installer can download it if
-missing) under Microsoft's terms; on Linux WebKitGTK (LGPL-2.1, a package dependency); on macOS
+missing) under Microsoft's terms; on Linux WebKitGTK (LGPL-2.1; a package dependency of the DEB, and included in the AppImage with
+its GTK libraries as linuxdeploy bundles them); on macOS
 WKWebView (part of macOS).
 
 ## Test data (`resources/test/synthetic_*.mmdb`)
