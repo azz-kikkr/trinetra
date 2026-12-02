@@ -38,12 +38,32 @@ jobs:
           Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath npcap-sdk
           "LIB=$env:LIB;$pwd\npcap-sdk\Lib\x64" | Out-File -Append $env:GITHUB_ENV
+      # Windows runners can't install the Npcap runtime (no silent install in the free edition),
+      # so tests are compiled there and run on a real Windows machine
       - name: Engine and backend tests
+        if: runner.os != 'Windows'
         run: cargo test -p sniffnet --lib
+      - name: Engine and backend tests (compile only)
+        if: runner.os == 'Windows'
+        run: cargo test -p sniffnet --lib --no-run
+      - name: Lints
+        run: cargo clippy -p sniffnet -p trinetra-browser-host -p trinetra-capture -- -D warnings
       - name: Browser host
         run: cargo build --release -p trinetra-browser-host
-      - name: Desktop app
+      - name: Capture helper (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --release -p trinetra-capture
+      - name: Desktop app and packages
         working-directory: desktop
         run: |
           npm ci
-          npx tauri build --no-bundle
+          npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trinetra-${{ runner.os }}
+          retention-days: 7
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/dmg/*.dmg

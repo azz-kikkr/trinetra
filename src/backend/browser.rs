@@ -407,16 +407,28 @@ fn unregister(key: &str) {
     let _ = reg(&["delete", key, "/f"]);
 }
 
-/// Native messaging manifests are files in per-browser folders on Linux.
+/// Native messaging manifests are files in per-browser, per-user folders on Linux and macOS.
 #[cfg(not(windows))]
 fn host_locations() -> Vec<String> {
     let home = std::env::var("HOME").unwrap_or_default();
-    [
+    #[cfg(target_os = "macos")]
+    let folders = [
+        "Library/Application Support/Mozilla/NativeMessagingHosts",
+        "Library/Application Support/Google/Chrome/NativeMessagingHosts",
+        "Library/Application Support/Microsoft Edge/NativeMessagingHosts",
+        "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+        "Library/Application Support/Chromium/NativeMessagingHosts",
+    ];
+    // Firefox from Ubuntu's snap reads the same folder through the WebExtensions portal
+    #[cfg(not(target_os = "macos"))]
+    let folders = [
         ".mozilla/native-messaging-hosts",
         ".config/google-chrome/NativeMessagingHosts",
         ".config/microsoft-edge/NativeMessagingHosts",
         ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
-    ]
+        ".config/chromium/NativeMessagingHosts",
+    ];
+    folders
     .into_iter()
     .map(|d| format!("{home}/{d}/{HOST_NAME}.json"))
     .collect()

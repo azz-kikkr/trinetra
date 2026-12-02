@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "resources": {
+      "../../target/release/trinetra-browser-host": "trinetra-browser-host",
+      "../../target/release/trinetra-capture": "trinetra-capture"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libpcap0.8t64 | libpcap0.8",
+          "libcap2-bin"
+        ],
+        "postInstallScript": "linux/postinst.sh",
+        "postRemoveScript": "linux/postrm.sh"
+      }
+    }
+  }
+}

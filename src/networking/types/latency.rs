@@ -108,12 +108,14 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs ICMP socket permission (unavailable on CI runners)"]
     async fn test_measures_ipv4_loopback_latency() {
         let status = measure_latency(IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
         assert!(matches!(status, LatencyStatus::Measured(_)));
     }
 
     #[tokio::test]
+    #[ignore = "needs ICMP socket permission (unavailable on CI runners)"]
     async fn test_measures_ipv6_loopback_latency() {
         let status = measure_latency(IpAddr::V6(Ipv6Addr::LOCALHOST)).await;
         assert!(matches!(status, LatencyStatus::Measured(_)));

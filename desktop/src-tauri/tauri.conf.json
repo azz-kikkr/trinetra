@@ -27,9 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,17 +37,8 @@
     ],
     "publisher": "Trinetra",
     "copyright": "Copyright (c) 2026 Trinetra contributors. Based on Sniffnet, copyright (c) Giuliano Bellini and contributors. MIT License.",
-    "shortDescription": "Local-first Windows network observatory",
-    "longDescription": "A local-first Windows network observatory with application-level traffic monitoring, service attribution, ASN intelligence and technical connection exploration.",
-    "homepage": "https://github.com/azz-kikkr/trinetra",
-    "resources": {
-      "../../target/release/trinetra-browser-host.exe": "trinetra-browser-host.exe"
-    },
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico"
-      }
-    }
+    "shortDescription": "Local-first network observatory",
+    "longDescription": "A local-first network observatory with application-level traffic monitoring, service attribution, ASN intelligence and technical connection exploration.",
+    "homepage": "https://github.com/azz-kikkr/trinetra"
   }
 }

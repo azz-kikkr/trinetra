@@ -51,6 +51,8 @@ fn connect_browsers(app: tauri::AppHandle) -> Result<(), String> {
     let host = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(if cfg!(windows) { "trinetra-browser-host.exe" } else { "trinetra-browser-host" });
+    // macOS and Linux packages keep helpers in the resource directory
+    let host = if host.is_file() { host } else { app.path().resource_dir().map_err(|e| e.to_string())?.join(host.file_name().unwrap_or_default()) };
     if !host.is_file() {
         return Err(format!("The browser helper is missing: {}", host.display()));
     }

@@ -1,0 +1,16 @@
+[package]
+name = "trinetra-capture"
+version = "0.2.0"
+description = "Linux capture helper: the only Trinetra component with a capability (CAP_NET_RAW); streams one interface's packets to the unprivileged app"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pcap.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+caps = "0.5"
+
+[lints]
+workspace = true

@@ -1,5 +1,7 @@
 pub mod attribution;
 pub mod capture;
+#[cfg(target_os = "linux")]
+pub mod capture_helper;
 pub mod ipfix;
 pub mod manage_packets;
 pub mod parse_packets;

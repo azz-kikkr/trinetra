@@ -343,22 +343,63 @@ fn server_name(record: &[u8]) -> Hello {
     name.map_or(Hello::None, |n| Hello::Name(n, ech))
 }
 
+/// Evidence capture opened directly or, on Linux without capture rights, via the helper.
+enum EvidenceCapture {
+    Live(Capture<pcap::Active>),
+    #[cfg(target_os = "linux")]
+    Helper(Capture<pcap::Offline>),
+}
+
+impl EvidenceCapture {
+    fn filter(&mut self, program: &str, optimize: bool) -> Result<(), pcap::Error> {
+        match self {
+            Self::Live(c) => c.filter(program, optimize),
+            #[cfg(target_os = "linux")]
+            Self::Helper(c) => c.filter(program, optimize),
+        }
+    }
+
+    fn get_datalink(&self) -> Linktype {
+        match self {
+            Self::Live(c) => c.get_datalink(),
+            #[cfg(target_os = "linux")]
+            Self::Helper(c) => c.get_datalink(),
+        }
+    }
+
+    fn next_packet(&mut self) -> Result<pcap::Packet<'_>, pcap::Error> {
+        match self {
+            Self::Live(c) => c.next_packet(),
+            #[cfg(target_os = "linux")]
+            Self::Helper(c) => c.next_packet(),
+        }
+    }
+}
+
 /// Starts the evidence capture on `device`. Returns `Err` with a reason when it can't run;
 /// service identification then falls back to Unknown.
 ///
 /// # Errors
 /// When the interface can't be opened, filtered or has an unsupported link type.
 pub fn start(device: Device, evidence: Arc<Mutex<Evidence>>, paused: Arc<AtomicBool>) -> Result<(), String> {
-    let mut cap = Capture::from_device(device)
-        .and_then(|c| {
-            c.promisc(false)
-                .buffer_size(1 << 20) // 1 MB kernel buffer; only DNS answers and handshakes pass the filter
-                .snaplen(4096)
-                .timeout(500)
-                .immediate_mode(true)
-                .open()
-        })
-        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let name = device.name.clone();
+    let opened = Capture::from_device(device).and_then(|c| {
+        c.promisc(false)
+            .buffer_size(1 << 20) // 1 MB kernel buffer; only DNS answers and handshakes pass the filter
+            .snaplen(4096)
+            .timeout(500)
+            .immediate_mode(true)
+            .open()
+    });
+    let mut cap = match opened {
+        Ok(cap) => EvidenceCapture::Live(cap),
+        // without capture rights, the restricted helper streams the interface to us
+        #[cfg(target_os = "linux")]
+        Err(_) => EvidenceCapture::Helper(crate::networking::capture_helper::open(&name)?),
+        #[cfg(not(target_os = "linux"))]
+        Err(e) => return Err(e.to_string()),
+    };
     // DNS answers, client data to TLS servers (ClientHello is the first record) and QUIC
     // long-header packets from clients (header-form bit set; IPv6 without extension headers)
     cap.filter(

@@ -188,9 +188,16 @@ impl CaptureType {
             })
             .immediate_mode(false)
             .timeout(150) // ensure UI is updated even if no packets are captured
-            .open()
-            .map_err(|e| e.to_string())?;
-        Ok(Self::Live(cap))
+            .open();
+        match cap {
+            Ok(cap) => Ok(Self::Live(cap)),
+            // without capture rights, the restricted helper streams the interface to us
+            #[cfg(target_os = "linux")]
+            Err(e) if pcap_out_path.is_none() => crate::networking::capture_helper::open(&device.get_name())
+                .map(Self::Offline)
+                .map_err(|helper| format!("{helper} ({e})")),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     fn from_file(file: &MyPcapImport) -> Result<Self, String> {
