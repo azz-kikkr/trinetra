@@ -1199,3 +1199,51 @@ fn add_hosts(s: &mut State, hosts: Vec<HostMessage>) {
         s.addresses_resolved.retain(|ip, _| live.contains(ip));
     }
 }
+
+/// End-to-end live check on a real machine (`cargo test --release -p sniffnet --lib monitor_live
+/// -- --ignored --nocapture`): capture starts, short-lived `curl` processes are attributed, and
+/// services are identified. Prints what it saw; with kernel attribution, `curl` must be confirmed.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::print_stdout)]
+mod monitor_live {
+    use super::*;
+
+    #[test]
+    #[ignore = "captures live traffic and starts curl"]
+    fn monitor_live() {
+        let monitor = Monitor::start(None);
+        let started = Instant::now();
+        while monitor.now().state == MonitorState::Starting && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let first = monitor.now();
+        println!("state {:?} message {:?} interface {:?}", first.state, first.message, first.interface);
+        println!("attribution: {}", first.attribution);
+        println!("services: {}", first.service_identification);
+        assert_eq!(first.state, MonitorState::Running);
+        for url in ["https://example.com", "https://www.wikipedia.org", "http://example.org"] {
+            let ok = std::process::Command::new("curl").args(["-s", "-o", "/dev/null", "-m", "10", url]).status();
+            println!("curl {url}: {ok:?}");
+        }
+        std::thread::sleep(Duration::from_secs(6));
+        let now = monitor.now();
+        for app in &now.apps {
+            println!(
+                "app {:<24} kind {:?} in {} out {} connections {}",
+                app.name, app.kind, app.bandwidth.total_in, app.bandwidth.total_out, app.connections
+            );
+        }
+        for s in &now.services {
+            println!("service {:<20} {} apps {:?}", s.name, s.confidence, s.apps);
+        }
+        for n in &now.networks {
+            println!("network {:<10} {:<30} apps {:?}", n.asn, n.organisation, n.apps);
+        }
+        let curl = now.apps.iter().find(|a| a.name.eq_ignore_ascii_case("curl"));
+        println!("curl attributed: {}", curl.is_some());
+        if now.kernel_attribution {
+            assert!(curl.is_some(), "short-lived curl must be attributed with kernel events");
+        }
+        assert!(now.bandwidth.total_in > 0);
+    }
+}

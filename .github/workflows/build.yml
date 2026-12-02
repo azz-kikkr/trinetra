@@ -30,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev
+          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev
       - name: Npcap SDK (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -50,9 +50,11 @@ jobs:
         run: cargo clippy -p sniffnet -p trinetra-browser-host -p trinetra-capture -- -D warnings
       - name: Browser host
         run: cargo build --release -p trinetra-browser-host
-      - name: Capture helper (Linux)
+      - name: Capture and eBPF helpers (Linux)
         if: runner.os == 'Linux'
-        run: cargo build --release -p trinetra-capture
+        run: |
+          cargo test -p trinetra-ebpf
+          cargo build --release -p trinetra-capture -p trinetra-ebpf
       - name: Desktop app and packages
         working-directory: desktop
         run: |
@@ -67,3 +69,35 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/dmg/*.dmg
+
+  # Real-kernel functional check on a Linux VM: helpers installed exactly as the DEB does
+  # (group-restricted, file capabilities), the test runs as an ordinary user in that group.
+  linux-live:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libcap2-bin
+      - name: Build helpers and live tests
+        run: |
+          cargo build --release -p trinetra-capture -p trinetra-ebpf
+          cargo test --release -p sniffnet --lib --no-run
+      - name: Install helpers like the package
+        run: |
+          sudo groupadd --system trinetra-capture
+          sudo install -d /usr/lib/Trinetra
+          sudo install -o root -g trinetra-capture -m 0750 target/release/trinetra-capture target/release/trinetra-ebpf /usr/lib/Trinetra/
+          sudo setcap cap_net_raw=ep /usr/lib/Trinetra/trinetra-capture
+          sudo setcap cap_bpf,cap_perfmon=ep /usr/lib/Trinetra/trinetra-ebpf
+          getcap /usr/lib/Trinetra/*
+          sudo usermod -aG trinetra-capture "$USER"
+      - name: Unprivileged user is refused without group membership
+        run: |
+          sudo useradd --create-home outsider
+          if sudo -u outsider /usr/lib/Trinetra/trinetra-capture lo; then echo "outsider could capture" && exit 1; fi
+          if sudo -u outsider /usr/lib/Trinetra/trinetra-ebpf; then echo "outsider could load eBPF" && exit 1; fi
+      - name: Live end-to-end (ordinary user in the group)
+        run: sg trinetra-capture -c "cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"

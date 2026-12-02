@@ -29,9 +29,9 @@ export const text = {
         captureNotice:
             "Trinetra captures through its trinetra-capture helper. Install the Trinetra package, add your account to the trinetra-capture group, then sign out and back in.",
         connectionList: "App identification from Linux’s list of open sockets",
-        exact: "The kernel reports which app opened each connection.",
+        exact: "The kernel (eBPF) reports which app opened each outgoing connection, including very short ones. Other traffic is matched with Linux’s list of open sockets.",
         fallback:
-            "Apps are identified by matching connections to Linux’s list of open sockets. Very short connections, and other users’ apps, may show as unidentified.",
+            "Apps are identified by matching connections to Linux’s list of open sockets. Very short connections, and other users’ apps, may show as unidentified. Membership of the trinetra-capture group also enables exact kernel identification.",
         account: "for your user account only",
         system: "System",
     },

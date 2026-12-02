@@ -1,10 +1,13 @@
 //! Flow-level process attribution shared by all platform collectors.
 //!
-//! A platform collector (Windows: ETW; later Linux: eBPF) observes socket activity with the
+//! A platform collector (Windows: ETW; Linux: eBPF, outgoing TCP) observes socket activity with the
 //! owning process and records it in a [`FlowTable`] keyed by protocol + both socket endpoints.
 //! `ProgramLookup` correlates captured flows against this table (confirmed attribution) and
 //! falls back to the existing port-based `listeners` lookup (inferred attribution).
 
+#[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
+pub mod ebpf;
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod etw;
@@ -101,8 +104,8 @@ fn unmap(ip: IpAddr) -> IpAddr {
     }
 }
 
-// filled only by platform collectors (ETW on Windows so far)
-#[cfg_attr(not(windows), allow(dead_code))]
+// filled only by platform collectors (ETW on Windows, eBPF on Linux)
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 struct FlowEntry {
     process: Process,
     first_seen: Instant,
@@ -113,7 +116,7 @@ struct FlowEntry {
 /// Max distance between kernel observation and captured activity for a match.
 const MATCH_WINDOW: Duration = Duration::from_secs(30);
 /// Entries idle for longer are purged.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 const RETENTION: Duration = Duration::from_secs(300);
 
 /// Socket activity observed by a platform collector.
@@ -123,7 +126,7 @@ pub struct FlowTable {
 }
 
 impl FlowTable {
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     /// Record socket activity (send/receive/connect/accept) or a disconnect.
     pub fn record(&self, key: FlowKey, process: Process, closed: bool) {
         let now = Instant::now();
@@ -187,11 +190,19 @@ pub fn collector() -> &'static (Option<Arc<FlowTable>>, CollectorStatus) {
                 Err(e) => (None, CollectorStatus::Unavailable(e)),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let table = Arc::new(FlowTable::default());
+            match ebpf::start(table.clone()) {
+                Ok(()) => (Some(table), CollectorStatus::Active("eBPF (outgoing TCP connections)")),
+                Err(e) => (None, CollectorStatus::Unavailable(e)),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             (
                 None,
-                CollectorStatus::Unavailable("no kernel collector on this platform yet".into()),
+                CollectorStatus::Unavailable("no kernel collector on this platform".into()),
             )
         }
     })

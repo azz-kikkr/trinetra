@@ -6,12 +6,15 @@
     ],
     "resources": {
       "../../target/release/trinetra-browser-host": "trinetra-browser-host",
-      "../../target/release/trinetra-capture": "trinetra-capture"
+      "../../target/release/trinetra-capture": "trinetra-capture",
+      "../../target/release/trinetra-ebpf": "trinetra-ebpf"
     },
     "linux": {
       "deb": {
         "depends": [
           "libpcap0.8t64 | libpcap0.8",
+          "libelf1t64 | libelf1",
+          "zlib1g",
           "libcap2-bin"
         ],
         "postInstallScript": "linux/postinst.sh",

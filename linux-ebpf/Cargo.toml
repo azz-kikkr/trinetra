@@ -1,0 +1,18 @@
+[package]
+name = "trinetra-ebpf"
+version = "0.2.0"
+description = "Linux attribution helper: eBPF (CO-RE, tp_btf) report of which process opened each outgoing TCP connection"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libbpf-rs = "0.27"
+caps = "0.5"
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+libbpf-cargo = "0.27"
+
+# the generated libbpf skeleton needs unsafe code; it is confined to one module
+[lints.rust]
+unsafe_code = "deny"
