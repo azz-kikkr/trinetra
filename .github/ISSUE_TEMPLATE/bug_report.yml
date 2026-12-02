@@ -1,0 +1,28 @@
+name: Bug report
+description: Something in Trinetra doesn't work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Please remove IP addresses, host names, browsing activity and other private data from anything you paste or attach."
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Windows, Linux, macOS]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Trinetra version (About), OS version; on Linux also distribution, desktop environment, Wayland or X11.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened, and any message shown in the app.
+    validations:
+      required: true

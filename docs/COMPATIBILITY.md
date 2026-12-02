@@ -1,5 +1,9 @@
 # Platform compatibility (v0.2.0)
 
+**Release status:** Windows **stable** · Linux **beta** · macOS **experimental**. Browser
+companion: Firefox, Chrome, Edge, Brave and Chromium, installed manually (not in stores yet);
+Safari not supported.
+
 **Validated** = exercised on a real system with real traffic and checked. **Limited** = works,
 with the limitation stated. **Not validated** = implemented and built, but not yet exercised on
 that platform. **Unavailable** = not provided. Compiling is not validation.
@@ -10,26 +14,29 @@ applied to another browser.
 
 Validation sources:
 - **Windows**: the founder's Windows 11 laptop (live end-to-end test and daily use of v0.1.0).
-- **Linux**: Ubuntu 24.04 GitHub-hosted VM (kernel 7.0), real network. Helpers are installed as
-  the DEB installs them, and the tests run as an ordinary user. This is headless: no interactive
-  desktop session.
+- **Linux**: (1) a real Ubuntu 24.04.5 machine (kernel 6.8, Wi-Fi, no IPv6 route), with the DEB
+  installed and the tests run over SSH as an ordinary member of `trinetra-capture`; (2) the
+  Ubuntu 24.04 GitHub-hosted VM (kernel 7.0). Both are headless: the collectors were validated,
+  the desktop window was not used on a real desktop session. The real machine ran a v0.2.0
+  development build. The two helper fixes made after it (the eBPF close event's source port, and
+  helpers exiting with the app) were validated on the CI VM with the release build.
 - **macOS**: macOS 15 Apple Silicon GitHub-hosted VM, real network, run as an ordinary user. No
   interactive testing on a real Mac yet.
 
 | Capability | Windows 10/11 x64 | Linux (Ubuntu 24.04 x64) | macOS 12+ (Apple Silicon) |
 |---|---|---|---|
-| Live traffic per app | Validated | Validated (CI VM) | Validated (CI VM) |
+| Live traffic per app | Validated | Validated (real machine, CI VM) | Validated (CI VM) |
 | Interface monitoring | Validated: default-route interface only | Validated (CI VM): default-route interface only | Validated (CI VM): default-route interface only |
 | Process attribution, socket table | Validated | Validated (CI VM): own user's processes only | Validated (CI VM): own user's processes only |
-| Process attribution, kernel-confirmed | Validated: ETW, only when started as administrator | Validated (CI VM): eBPF, outgoing TCP only; UDP and incoming connections use the socket table | Unavailable: no supported kernel event source without a system extension |
-| Short-lived connections | Limited: needs administrator rights (ETW) | Validated (CI VM): outgoing TCP | Limited: may show as unidentified |
-| Service attribution (DNS, TLS SNI, QUIC) | Validated | Validated (CI VM) | Validated (CI VM) |
+| Process attribution, kernel-confirmed | Validated: ETW, only when started as administrator | Validated (real machine, CI VM): eBPF, outgoing TCP only; UDP and incoming connections use the socket table | Unavailable: no supported kernel event source without a system extension |
+| Short-lived connections | Limited: needs administrator rights (ETW) | Validated (real machine, CI VM): outgoing TCP; short UDP exchanges show as unidentified | Limited: may show as unidentified |
+| Service attribution (DNS, TLS SNI, QUIC) | Validated | Validated (real machine, CI VM) | Validated (CI VM) |
 | Browser companion | See [Browser companion by platform](#browser-companion-by-platform) | See below | See below |
-| ASN intelligence (offline DB-IP Lite) | Validated | Validated (CI VM) | Validated (CI VM) |
+| ASN intelligence (offline DB-IP Lite) | Validated | Validated (real machine, CI VM) | Validated (CI VM) |
 | BGP information, RPKI (RIPEstat, on request) | Validated | Not validated (platform-independent code) | Not validated (platform-independent code) |
 | Traceroute (on request) | Validated: `tracert` | Not validated: needs the `traceroute` package | Not validated: system `traceroute` |
-| Historical usage | Validated | Not validated (same SQLite code; CI tests pass) | Not validated (same SQLite code; CI tests pass) |
-| IPv4 and IPv6 | Validated | IPv4 validated (CI VM); IPv6 not available on the runner | IPv4 validated (CI VM); IPv6 not available on the runner |
+| Historical usage | Validated | Validated (real machine, CI VM): written and read back | Validated (CI VM): written and read back |
+| IPv4 and IPv6 | Validated | IPv4 validated; IPv6 not validated (no IPv6 route on either test machine) | IPv4 validated (CI VM); IPv6 not available on the runner |
 | Capture privileges | Npcap, installed by the user; the app runs as a normal user | `trinetra-capture` helper holds only `CAP_NET_RAW`; `trinetra-ebpf` only `CAP_BPF` and `CAP_PERFMON`. Both are limited to members of the `trinetra-capture` group; the app holds none | Read access to `/dev/bpf*` for the `access_bpf` group (ChmodBPF pattern), set up once with `capture-access.sh` |
 | Packages | NSIS installer (per user) validated: the CI-built installer upgraded v0.1.0 in place on the founder's laptop, keeping history | DEB validated: installed on a clean CI VM, which checked the group, 0750 ownership and capabilities, and launched the installed app. AppImage built, not validated; capture needs the DEB's helpers | DMG / .app built; app launched on the CI VM; **not signed or notarized** |
 | Interface | Validated | Rendered by the installed DEB on a virtual display (CI VM); not tested on a real desktop session | Rendered on the CI VM's desktop session |
@@ -41,6 +48,19 @@ Validation sources:
   to run as root.
 - With eBPF, an outgoing TCP connection is confirmed from its establishment for about 30 seconds
   and again when it closes. Long-lived flows in between fall back to the socket table (inferred).
+- Without eBPF (helper missing or without its capabilities), attribution falls back to the
+  socket table and the app says so. Without group membership, capture is off and the app shows
+  why. Both were checked on the CI VM.
+- UDP and incoming connections are matched only through the socket table, so a DNS lookup that
+  finishes before the next table read shows as unidentified traffic (its service and network
+  are still shown).
+- Loopback traffic is not captured: only the default-route interface is monitored.
+- Overhead measured on the real machine during a quiet minute: the app about 1.4 s of CPU per
+  minute (about 2% of one core) and 53 MiB resident; each of the two capture helpers about
+  0.5 s per minute and 11 MiB; the eBPF helper under 0.1 s and 3 MiB. A 50 MB download at
+  30 MB/s was counted at 1.047 times its payload size (packet headers are included).
+- Quitting the app stops its helpers; a helper whose app has gone also exits by itself
+  (checked on the CI VM).
 - Requires kernel BTF (`/sys/kernel/btf/vmlinux`), which Ubuntu, Fedora and Debian kernels
   provide.
 - Firefox installed as a snap reaches the native host through the WebExtensions portal.

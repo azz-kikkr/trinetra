@@ -13,10 +13,16 @@ carry or host their observed destinations.
 Built for curious users, developers and network engineers. No mandatory cloud service. No
 account. No advertising.
 
-**[Download the latest release](https://github.com/azz-kikkr/trinetra/releases/latest)** ·
-Windows 10/11 (x64, needs [Npcap](https://npcap.com/#download)) · Linux (x64, DEB / AppImage) ·
-macOS 12+ (Apple Silicon, unsigned DMG). What each platform supports, and how it was validated:
-[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+**[Download the latest release](https://github.com/azz-kikkr/trinetra/releases/latest)**
+
+| Platform | Package | Status |
+|---|---|---|
+| Windows 10/11 x64 | Installer (`.exe`), needs [Npcap](https://npcap.com/#download) | **Stable** |
+| Linux x64 (Ubuntu 24.04 and similar) | `.deb`, `.AppImage` | **Beta**: capture and app identification validated on a real machine; desktop session not yet tested |
+| macOS 12+ Apple Silicon | `.dmg`, not signed or notarized | **Experimental**: tested on CI virtual machines only |
+| Firefox, Chrome, Edge, Brave, Chromium | Companion extension (`.zip`), optional | Manual install; not in browser stores yet. Safari not supported |
+
+What each platform supports, and how it was validated: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ![Overview](docs/screenshots/overview.png)
 
@@ -41,51 +47,36 @@ addresses, how that changed over the day — and how sure it is about each of th
 - **History** saved locally as totals per app, service and network, with retention you choose,
   pause, and delete-all.
 
+**Networks** — traffic grouped by the autonomous systems that host or carry it:
+
 ![Networks](docs/screenshots/networks.png)
+
+**App detail** — what an app uses and how it connects, with the confidence of each step:
 
 ![App detail](docs/screenshots/app-detail.png)
 
+**Network intelligence** — the address's ASN and network block from the offline database, and,
+on request, the announced BGP prefix, RPKI validity and AS paths seen by RIPE RIS collectors:
+
+![Network intelligence](docs/screenshots/network-intelligence.png)
+
 ## Install
 
-### Windows
+Full instructions, checksums and uninstalling: [`docs/INSTALL.md`](docs/INSTALL.md).
 
-1. Install **Npcap** from [npcap.com](https://npcap.com/#download) (Trinetra cannot bundle it;
-   default options are fine).
-2. Download `Trinetra_0.2.0_x64-setup.exe` from the
-   [latest release](https://github.com/azz-kikkr/trinetra/releases/latest) and run it. It installs
-   for your Windows account only (no administrator rights needed) into
-   `%LOCALAPPDATA%\Trinetra`. Verify the download against `SHA256SUMS.txt`.
-3. Start Trinetra. A short guide checks capture, explains app identification and offers the
-   browser companion.
+- **Windows:** install [Npcap](https://npcap.com/#download) (Trinetra can't bundle it), then run
+  `Trinetra_0.2.0_x64-setup.exe`. It installs for your account only, without administrator
+  rights. The installer is **not code-signed**, so SmartScreen may warn about an unknown
+  publisher (*More info → Run anyway*).
+- **Linux:** `sudo apt install ./Trinetra_0.2.0_amd64.deb`, then
+  `sudo usermod -aG trinetra-capture $USER` and sign out and back in. The AppImage runs without
+  installing, but capture needs the DEB's helpers.
+- **macOS (experimental):** drag Trinetra from the DMG to Applications, run
+  `sudo sh /Applications/Trinetra.app/Contents/Resources/capture-access.sh install` once and sign
+  out and back in. The app is **not signed or notarized**: allow it once in *System Settings →
+  Privacy & Security → Open Anyway*.
 
-The installer is **not code-signed**: Windows SmartScreen may warn that the publisher is unknown
-(choose *More info → Run anyway*). The interface uses the Microsoft Edge WebView2 Runtime that
-ships with Windows 11 (the installer can fetch it on Windows 10).
-
-**Uninstall:** *Settings → Apps → Installed apps → Trinetra → Uninstall*. Your history stays in
-`%LOCALAPPDATA%\app.trinetra.desktop` until you delete it (or use *History → Delete all history*
-first). If you connected browsers, remove them first in the app or delete the
-`HKCU\Software\…\NativeMessagingHosts\trinetra` keys.
-
-### Linux (Ubuntu 24.04 and similar, x64)
-
-1. Install the package: `sudo apt install ./Trinetra_0.2.0_amd64.deb`.
-2. Allow your account to capture: `sudo usermod -aG trinetra-capture $USER`, then sign out and
-   back in.
-3. Start Trinetra from the application menu.
-
-The AppImage runs without installation, but capture then needs the helpers from the DEB (an
-AppImage can't carry file capabilities). Exact app identification needs a kernel with BTF
-(standard on Ubuntu, Debian and Fedora).
-
-### macOS (12 or later, Apple Silicon)
-
-1. Open `Trinetra_0.2.0_aarch64.dmg` and drag Trinetra to Applications.
-2. Allow capture once:
-   `sudo sh /Applications/Trinetra.app/Contents/Resources/capture-access.sh install`, then sign
-   out and back in. (If Wireshark's ChmodBPF is installed, this is already done.)
-3. The app is **not signed or notarized**. The first time, open it, then allow it in
-   *System Settings → Privacy & Security → Open Anyway*.
+Verify every download against `SHA256SUMS.txt` on the release page.
 
 ## Privileges
 
@@ -113,12 +104,15 @@ page addresses, content, cookies or passwords, and only to the local app. Trinet
 *inferred* evidence for that browser's own connections, never another browser's. Safari is not
 supported yet (see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md#safari-blocked)).
 
-The companion is **not published in browser stores yet**. Firefox release builds only keep
-Mozilla-signed extensions, so for now it is loaded as a temporary add-on (removed when Firefox
-restarts); Chromium browsers load it unpacked in developer mode. See
-[`browser/README.md`](browser/README.md).
+The companion is **not published in browser stores yet**. Download
+`trinetra-companion-0.2.0-chromium.zip` or `…-firefox.zip` from the release. Chromium browsers
+load it unpacked in developer mode; Firefox release builds keep only Mozilla-signed extensions,
+so for now it is loaded as a temporary add-on, removed when Firefox restarts. Steps:
+[`docs/INSTALL.md`](docs/INSTALL.md#browser-companion-optional).
 
 ## Privacy and local storage
+
+Details: [`docs/PRIVACY.md`](docs/PRIVACY.md).
 
 Everything is analysed on your computer. Trinetra has no account, telemetry or analytics and does
 not resolve host names over the network. Packet payloads are never stored; history holds only
@@ -134,8 +128,10 @@ does not request this and shows that traffic like any other.
 - Only the network interface carrying the default route is captured; VPN, virtual adapters and
   loopback traffic are not shown separately.
 - App identification differs by platform (see Privileges and
-  [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)). macOS has had automated validation on a
-  virtual machine only, not interactive testing on a real Mac yet.
+  [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)).
+- **macOS is experimental**: automated validation on CI virtual machines only, no interactive
+  testing on a real Mac yet. **Linux** capture and identification were validated on a real
+  machine, but the desktop window has not been tested on a real desktop session.
 - Byte counts are traffic as seen by the host, including protocol headers.
 - Service identification is often *inferred*: encrypted DNS and Encrypted Client Hello hide names
   from the network. Shared infrastructure (one address serving several services) is labelled as
@@ -147,6 +143,17 @@ does not request this and shows that traffic like any other.
 - Your internet provider is not identified locally.
 - The browser companion is not store-signed (see above). Safari is not supported.
 - The macOS app is not signed or notarized; Linux packages are not signed.
+
+## Documentation
+
+- [Installing](docs/INSTALL.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
+  [Privacy](docs/PRIVACY.md) · [Platform and browser compatibility](docs/COMPATIBILITY.md)
+- [Browser companion](browser/README.md) · [Contributing](CONTRIBUTING.md) ·
+  [Security policy](SECURITY.md)
+
+Tried Trinetra on a Linux desktop or a Mac? A
+[test report](https://github.com/azz-kikkr/trinetra/issues/new?template=test_report.yml) helps a
+lot.
 
 ## Build from source
 

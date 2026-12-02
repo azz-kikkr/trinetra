@@ -1,0 +1,38 @@
+name: Test report
+description: Tried Trinetra on a real machine? Tell us what worked, especially on Linux desktops and Macs.
+labels: [test-report]
+body:
+  - type: markdown
+    attributes:
+      value: "Thank you. Please remove IP addresses, host names and other private data from screenshots."
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Windows, Linux, macOS]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: OS and version, CPU (Intel / Apple Silicon / x64), on Linux the desktop environment and Wayland or X11.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: What worked
+      options:
+        - label: Installed as documented
+        - label: Capture started without running the app as root or administrator
+        - label: Apps appeared with live traffic
+        - label: Services and networks (ASN) appeared
+        - label: History was still there after reopening
+        - label: Browser companion connected (say which browser below)
+        - label: Uninstalled cleanly
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What didn't work, error messages, browsers tried.
