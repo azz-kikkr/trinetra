@@ -140,7 +140,8 @@ jobs:
           later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
           run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           firefox --version
-          run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
+          npm install -g web-ext@8 >/dev/null 2>&1 && web-ext --version
+          run firefox "web-ext run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           # Chrome for Testing identifies itself to extensions as Chromium (no "Google Chrome" brand)
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2)
           "$cft" --version
@@ -188,7 +189,8 @@ jobs:
           # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
           later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
           run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
-          run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
+          npm install -g web-ext@8 >/dev/null 2>&1 && web-ext --version
+          run firefox "web-ext run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
           profile=$(mktemp -d)
           run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
