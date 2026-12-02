@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [dev/v0.2, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: ubuntu-24.04
+          - os: macos-latest   # Apple Silicon
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev
+      - name: Npcap SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
+          Expand-Archive npcap-sdk.zip -DestinationPath npcap-sdk
+          "LIB=$env:LIB;$pwd\npcap-sdk\Lib\x64" | Out-File -Append $env:GITHUB_ENV
+      - name: Engine and backend tests
+        run: cargo test -p sniffnet --lib
+      - name: Browser host
+        run: cargo build --release -p trinetra-browser-host
+      - name: Desktop app
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build --no-bundle
