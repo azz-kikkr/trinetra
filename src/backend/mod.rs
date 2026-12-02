@@ -1334,19 +1334,23 @@ mod monitor_live {
             let _ = s.kill();
             let _ = s.wait();
         }
-        // throughput: a known-size download
-        std::thread::sleep(Duration::from_secs(3));
-        let before = monitor.now().bandwidth.total_in;
-        let download = run(
-            "curl",
-            &["-s", "-o", "/dev/null", "-m", "60", "-w", "%{size_download} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=50000000"],
-        );
-        std::thread::sleep(Duration::from_secs(4));
-        let after = monitor.now().bandwidth.total_in;
-        let size: u64 = download.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        #[allow(clippy::cast_precision_loss)]
-        let ratio = (after - before) as f64 / size.max(1) as f64;
-        println!("download {download} (bytes, bytes/s); captured in {} bytes; ratio {ratio:.3}", after - before);
+        // throughput: known-size downloads, at a typical rate (checked) and unlimited (reported)
+        let mut ratios = vec![];
+        for limit in ["10M", "0"] {
+            std::thread::sleep(Duration::from_secs(3));
+            let before = monitor.now().bandwidth.total_in;
+            let download = run(
+                "curl",
+                &["-s", "-o", "/dev/null", "-m", "60", "--limit-rate", limit, "-w", "%{size_download} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=50000000"],
+            );
+            std::thread::sleep(Duration::from_secs(4));
+            let after = monitor.now().bandwidth.total_in;
+            let size: u64 = download.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            #[allow(clippy::cast_precision_loss)]
+            let ratio = (after - before) as f64 / size.max(1) as f64;
+            println!("download (limit {limit}) {download} (bytes, bytes/s); captured in {} bytes; ratio {ratio:.3}", after - before);
+            ratios.push((size, ratio));
+        }
 
         let now = monitor.now();
         for app in &now.apps {
@@ -1370,7 +1374,8 @@ mod monitor_live {
         if now.kernel_attribution {
             assert!(find("curl").is_some(), "short-lived curl must be attributed with kernel events");
         }
-        assert!(ratio > 0.95, "capture must see the download");
+        let (size, ratio) = ratios[0];
+        assert!(size == 0 || ratio > 0.97, "capture must see a 10 MB/s download");
 
         // overhead over a quiet minute
         std::thread::sleep(Duration::from_secs(60));

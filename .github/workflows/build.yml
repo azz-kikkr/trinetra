@@ -156,23 +156,23 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           profile=$(mktemp -d)
           run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
-      - name: Real Microsoft Edge (best effort; branded builds may refuse --load-extension)
-        continue-on-error: true
+      - name: Branded Google Chrome and Microsoft Edge (extension loaded over DevTools)
         run: |
-          microsoft-edge --version
-          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
-          profile=$(mktemp -d)
-          TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium $later" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
+          google-chrome --version; microsoft-edge --version
+          for b in chrome:google-chrome edge:microsoft-edge; do
+            profile=$(mktemp -d)
+            TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND="${b%%:*}" TRINETRA_BROWSER_CMD="node browser/test/cdp-launch.mjs $(command -v ${b#*:}) $PWD/browser/dist/chromium https://example.com $profile" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
+          done
       - name: Live end-to-end (ordinary user in the group)
-        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture"
       - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
-        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture"
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture"
       - name: Degradation without group membership (capture fails with guidance)
-        run: TRINETRA_EXPECT_FAILURE=1 TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture
+        run: TRINETRA_EXPECT_FAILURE=1 TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
       - name: Degradation without eBPF (capture continues, socket-list attribution)
         run: |
           sudo setcap -r /usr/lib/Trinetra/trinetra-ebpf
-          sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture" | tee field.log
+          sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture" | tee field.log
           grep -q "kernel: false" field.log
           sudo setcap cap_bpf,cap_perfmon=ep /usr/lib/Trinetra/trinetra-ebpf
       - name: Keep the live test binary for validation on other Linux machines
@@ -207,9 +207,9 @@ jobs:
       - name: Live end-to-end (ordinary user in access_bpf)
         run: |
           ls -l /dev/bpf0 /dev/bpf1
-          sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture
+          sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture
       - name: Field validation (TCP, UDP, throughput, loopback, history)
-        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture
+        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
       - name: Real browsers with the companion (temporary profiles)
         run: |
           sh browser/build.sh
@@ -222,6 +222,11 @@ jobs:
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
           profile=$(mktemp -d)
           run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
+          # branded builds ignore --load-extension: load it over DevTools instead
+          for b in "chrome:/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "edge:/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"; do
+            profile=$(mktemp -d)
+            run "${b%%:*}" "node browser/test/cdp-launch.mjs '${b#*:}' $ext/chromium https://example.com $profile" "$profile"
+          done
 
   # Installs the DEB from this run on a clean VM, checks what the package grants, and launches
   # the installed app on a virtual display.
