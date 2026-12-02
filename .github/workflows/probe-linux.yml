@@ -1,5 +1,8 @@
 name: probe-linux
-on: workflow_dispatch
+on:
+  push:
+    branches: [dev/v0.2]
+    paths: [.github/workflows/probe-linux.yml]
 permissions:
   contents: read
 jobs:
