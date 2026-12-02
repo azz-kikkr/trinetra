@@ -126,19 +126,22 @@ jobs:
           sudo apt-get install -y xvfb >/dev/null
           sh browser/build.sh
           ext="$PWD/browser/dist"
-          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
+          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           firefox --version
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
+          # Chrome for Testing identifies itself to extensions as Chromium (no "Google Chrome" brand)
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2)
           "$cft" --version
           # test VM only: Ubuntu 24.04's AppArmor blocks the sandbox of browsers it has no profile for
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          run chrome "$cft --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
+          profile=$(mktemp -d)
+          run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com" "$profile"
       - name: Real Microsoft Edge (best effort; branded builds may refuse --load-extension)
         continue-on-error: true
         run: |
           microsoft-edge --version
-          TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
+          profile=$(mktemp -d)
+          TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium https://example.com" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
 
@@ -169,8 +172,8 @@ jobs:
         run: |
           sh browser/build.sh
           ext="$PWD/browser/dist"
-          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
+          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           run firefox "npx --yes web-ext@8 run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
           cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
-          mkdir -p "$HOME/Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts"
-          run chrome "'$cft' --enable-logging=stderr --user-data-dir=$(mktemp -d) --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com"
+          profile=$(mktemp -d)
+          run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium https://example.com" "$profile"

@@ -657,16 +657,17 @@ mod live {
         let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release").join(exe);
         let dir = std::env::temp_dir().join("trinetra-browser-live");
         register_hosts(&dir, &host).unwrap();
-        // Chrome for Testing reads its own folder; the test registers it there too
-        #[cfg(unix)]
-        if let Ok(home) = std::env::var("HOME") {
-            #[cfg(target_os = "macos")]
-            let cft = std::path::Path::new(&home).join("Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts");
-            #[cfg(not(target_os = "macos"))]
-            let cft = std::path::Path::new(&home).join(".config/google-chrome-for-testing/NativeMessagingHosts");
-            let _ = std::fs::create_dir_all(&cft);
-            let _ = std::fs::copy(dir.join("chromium.json"), cft.join(format!("{HOST_NAME}.json")));
+        // Linux/macOS Chromium reads per-user hosts inside its user-data folder; a temporary
+        // profile (TRINETRA_BROWSER_PROFILE) gets its own copy
+        if let Some(profile) = std::env::var("TRINETRA_BROWSER_PROFILE").ok().filter(|p| !p.is_empty()) {
+            let hosts = std::path::Path::new(&profile).join("NativeMessagingHosts");
+            std::fs::create_dir_all(&hosts).unwrap();
+            std::fs::copy(dir.join("chromium.json"), hosts.join(format!("{HOST_NAME}.json"))).unwrap();
         }
+        #[cfg(windows)]
+        let cft_key = format!(r"HKCU\Software\Google\Chrome for Testing\NativeMessagingHosts\{HOST_NAME}");
+        #[cfg(windows)]
+        register(&cft_key, &dir.join("chromium.json")).unwrap();
         #[cfg(windows)]
         let child = Command::new("cmd").args(["/C", &command]).stdout(Stdio::null()).spawn().unwrap();
         #[cfg(unix)]
@@ -696,6 +697,8 @@ mod live {
         #[cfg(unix)]
         let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).output();
         unregister_hosts(&dir);
+        #[cfg(windows)]
+        unregister(&cft_key);
         let seen = seen.expect("the companion's report for example.com never arrived");
         println!("{kind}: {} host/address observations", seen.len());
         for (ip, host, browser) in &seen {

@@ -4,6 +4,10 @@
 with the limitation stated. **Not validated** = implemented and built, but not yet exercised on
 that platform. **Unavailable** = not provided. Compiling is not validation.
 
+Browser checks use `browser_end_to_end_live`: a real browser with a temporary profile, the
+companion, the native host and the app's listener. They also check that reports are never
+applied to another browser.
+
 Validation sources:
 - **Windows**: the founder's Windows 11 laptop (live end-to-end test and daily use of v0.1.0).
 - **Linux**: Ubuntu 24.04 GitHub-hosted VM (kernel 7.0), real network. Helpers are installed as
@@ -20,8 +24,9 @@ Validation sources:
 | Process attribution, kernel-confirmed | Validated: ETW, only when started as administrator | Validated (CI VM): eBPF, outgoing TCP only; UDP and incoming connections use the socket table | Unavailable: no supported kernel event source without a system extension |
 | Short-lived connections | Limited: needs administrator rights (ETW) | Validated (CI VM): outgoing TCP | Limited: may show as unidentified |
 | Service attribution (DNS, TLS SNI, QUIC) | Validated | Validated (CI VM) | Validated (CI VM) |
-| Browser integration: Firefox | Validated (v0.1.0); not revalidated for v0.2.0 | Limited: host↔app socket validated (CI VM); browser not tested interactively | Limited: host↔app socket validated (CI VM); browser not tested interactively |
-| Browser integration: Chrome, Edge, Brave, Chromium | Implemented in v0.1.0; not revalidated for v0.2.0 | Not validated in a browser | Not validated in a browser |
+| Browser integration: Firefox | Validated: Firefox 161 (Microsoft Store build), real browser, extension, native host and app | Validated (CI VM): Firefox 161 on a virtual display | Validated (CI VM): Firefox |
+| Browser integration: Chromium engine | Validated: Chrome for Testing 158 (reports as Chromium) | PENDING_LINUX | PENDING_MAC |
+| Browser integration: Google Chrome, Edge, Brave (branded) | Not validated: branded builds refuse command-line extension loading, so automated tests can't use them; manual developer-mode install needed. Edge 158 was tried and loaded nothing | Not validated | Not validated |
 | Browser integration: Safari | n/a | n/a | Unavailable (see below) |
 | ASN intelligence (offline DB-IP Lite) | Validated | Validated (CI VM) | Validated (CI VM) |
 | BGP information, RPKI (RIPEstat, on request) | Validated | Not validated (platform-independent code) | Not validated (platform-independent code) |
