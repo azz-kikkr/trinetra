@@ -64,6 +64,18 @@ jobs:
         run: |
           npm ci
           npx tauri build
+      - name: Launch the app and take a screenshot (Linux, macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          app=target/release/trinetra
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y xvfb imagemagick >/dev/null
+            xvfb-run -s "-screen 0 1280x800x24" sh -c "$app & sleep 20; import -window root screenshot-linux.png; kill %1" || true
+          else
+            ($app &) ; sleep 20; screencapture -x screenshot-macos.png || true; pkill -f target/release/trinetra || true
+          fi
+          ls -l screenshot-*.png || true
       - uses: actions/upload-artifact@v4
         with:
           name: trinetra-${{ runner.os }}
@@ -73,6 +85,7 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/dmg/*.dmg
+            screenshot-*.png
 
   # Real-kernel functional check on a Linux VM: helpers installed exactly as the DEB does
   # (group-restricted, file capabilities), the test runs as an ordinary user in that group.
@@ -105,3 +118,20 @@ jobs:
           if sudo -u outsider /usr/lib/Trinetra/trinetra-ebpf; then echo "outsider could load eBPF" && exit 1; fi
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
+
+  # Real macOS functional check (Apple Silicon VM): capture access installed with the shipped
+  # script, test run as the ordinary user in access_bpf. Not a substitute for interactive testing.
+  macos-live:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build live tests
+        run: cargo test --release -p sniffnet --lib --no-run
+      - name: Capture access (shipped script)
+        run: |
+          sudo sh packaging/macos/capture-access.sh install
+          ls -l /dev/bpf0 /dev/bpf1
+      - name: Live end-to-end (ordinary user in access_bpf)
+        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture
