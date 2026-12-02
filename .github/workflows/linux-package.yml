@@ -1,0 +1,51 @@
+name: linux-package
+# Installs the DEB built by the build workflow on a clean Ubuntu 24.04 VM, checks what the
+# package grants, and launches the installed app on a virtual display.
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [dev/v0.2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deb:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trinetra-Linux
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Install the package
+        run: |
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y ./target/release/bundle/deb/Trinetra_*_amd64.deb
+          dpkg -L trinetra | grep -E "bin/|lib/Trinetra" 
+          getent group trinetra-capture
+          ls -l /usr/lib/Trinetra/
+          getcap /usr/lib/Trinetra/*
+      - name: Launch the installed app (virtual display) and inspect
+        run: |
+          sudo apt-get install -y xvfb imagemagick x11-utils gdb dbus-x11 >/dev/null
+          sudo usermod -aG trinetra-capture "$USER"
+          cat > shot.sh <<'SH'
+          dbus-launch --exit-with-session sh -c '
+            RUST_BACKTRACE=1 trinetra > app.log 2>&1 &
+            pid=$!
+            sleep 30
+            if kill -0 $pid 2>/dev/null; then echo "app running"; else wait $pid; echo "app exited: $?"; fi
+            xwininfo -root -tree | grep -iE "trinetra|[0-9]+x[0-9]+\+" | head -20
+            import -window root screenshot-installed.png
+            sudo gdb -batch -p $pid -ex "thread apply all bt 8" 2>/dev/null | grep -E "^Thread|^#" | head -80
+            kill $pid
+            tail -30 app.log'
+          SH
+          sg trinetra-capture -c "xvfb-run -a -s '-screen 0 1280x800x24' sh shot.sh" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-installed-screenshot
+          retention-days: 7
+          path: screenshot-installed.png
