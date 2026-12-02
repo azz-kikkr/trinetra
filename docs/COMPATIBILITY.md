@@ -25,8 +25,8 @@ Validation sources:
 | Short-lived connections | Limited: needs administrator rights (ETW) | Validated (CI VM): outgoing TCP | Limited: may show as unidentified |
 | Service attribution (DNS, TLS SNI, QUIC) | Validated | Validated (CI VM) | Validated (CI VM) |
 | Browser integration: Firefox | Validated: Firefox 161 (Microsoft Store build), real browser, extension, native host and app | Validated (CI VM): Firefox 161 on a virtual display | Validated (CI VM): Firefox |
-| Browser integration: Chromium engine | Validated: Chrome for Testing 158 (reports as Chromium) | PENDING_LINUX | PENDING_MAC |
-| Browser integration: Google Chrome, Edge, Brave (branded) | Not validated: branded builds refuse command-line extension loading, so automated tests can't use them; manual developer-mode install needed. Edge 158 was tried and loaded nothing | Not validated | Not validated |
+| Browser integration: Chromium engine | Validated: Chrome for Testing 158 (reports as Chromium) | Validated (CI VM): Chrome for Testing 158 on a virtual display | Limited: Chrome for Testing reports arrive with the correct browser (CI VM); full check in progress |
+| Browser integration: Google Chrome, Edge, Brave (branded) | Not validated: branded builds refuse command-line extension loading, so automated tests can't use them; manual developer-mode install needed. Edge 158 was tried and loaded nothing | Not validated (Edge 158 tried, loaded nothing) | Not validated |
 | Browser integration: Safari | n/a | n/a | Unavailable (see below) |
 | ASN intelligence (offline DB-IP Lite) | Validated | Validated (CI VM) | Validated (CI VM) |
 | BGP information, RPKI (RIPEstat, on request) | Validated | Not validated (platform-independent code) | Not validated (platform-independent code) |

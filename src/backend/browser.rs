@@ -680,13 +680,14 @@ mod live {
         while started.elapsed() < Duration::from_secs(90) {
             thread::sleep(Duration::from_secs(2));
             let a = activity.lock().unwrap();
-            if a.snapshot().websites.iter().any(|w| w.site == "example.com") {
-                seen = Some(
-                    a.seen
-                        .iter()
-                        .flat_map(|(ip, v)| v.iter().map(move |(h, b, _)| (*ip, h.clone(), *b)))
-                        .collect::<Vec<_>>(),
-                );
+            // the page's own request with its server address, not just the tab's site
+            let observed: Vec<_> = a
+                .seen
+                .iter()
+                .flat_map(|(ip, v)| v.iter().map(move |(h, b, _)| (*ip, h.clone(), *b)))
+                .collect();
+            if observed.iter().any(|(_, h, _)| h.ends_with("example.com")) {
+                seen = Some(observed);
                 break;
             }
         }
