@@ -1246,4 +1246,148 @@ mod monitor_live {
         }
         assert!(now.bandwidth.total_in > 0);
     }
+
+    fn run(cmd: &str, args: &[&str]) -> String {
+        match std::process::Command::new(cmd).args(args).output() {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+            Err(e) => format!("failed: {e}"),
+        }
+    }
+
+    /// CPU seconds and resident memory (KiB) of a Linux process, from procfs.
+    #[cfg(target_os = "linux")]
+    fn usage(pid: &str) -> Option<(f64, u64)> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        let ticks: f64 = fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?;
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let rss = status.lines().find(|l| l.starts_with("VmRSS:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some((ticks / 100.0, rss))
+    }
+
+    /// This process and its privileged helpers.
+    #[cfg(target_os = "linux")]
+    fn overhead() -> Vec<(String, f64, u64)> {
+        let mut out = vec![];
+        if let Some((cpu, rss)) = usage("self") {
+            out.push(("trinetra (this process)".to_owned(), cpu, rss));
+        }
+        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let pid = entry.file_name().to_string_lossy().into_owned();
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            let comm = comm.trim();
+            if comm.starts_with("trinetra-") && let Some((cpu, rss)) = usage(&pid) {
+                out.push((comm.to_owned(), cpu, rss));
+            }
+        }
+        out
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn overhead() -> Vec<(String, f64, u64)> {
+        vec![]
+    }
+
+    /// Field validation on a real machine with controlled traffic (`cargo test --release -p sniffnet
+    /// --lib field_validation -- --ignored --nocapture`). Covers capture, TCP and UDP, throughput,
+    /// short-lived processes, loopback, services, networks, saved history and resource overhead.
+    /// With `TRINETRA_EXPECT_FAILURE=1` it checks instead that capture fails with guidance.
+    #[test]
+    #[ignore = "captures live traffic and starts curl, dig and a local server"]
+    fn field_validation() {
+        let dir = std::env::temp_dir().join(format!("trinetra-field-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let monitor = Monitor::start(Some(dir.clone()));
+        let started = Instant::now();
+        while monitor.now().state == MonitorState::Starting && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let first = monitor.now();
+        println!("state {:?}\nmessage {:?}\ninterface {:?}", first.state, first.message, first.interface);
+        println!("attribution: {} (kernel: {})\nservices: {}", first.attribution, first.kernel_attribution, first.service_identification);
+        if std::env::var_os("TRINETRA_EXPECT_FAILURE").is_some() {
+            assert_eq!(first.state, MonitorState::Failed);
+            assert!(first.message.is_some_and(|m| !m.is_empty()), "a failure must explain itself");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(first.state, MonitorState::Running);
+        let idle = overhead();
+
+        // TCP: short-lived HTTPS and HTTP clients
+        for url in ["https://example.com", "https://www.wikipedia.org", "http://example.org"] {
+            println!("curl {url}: {}", run("curl", &["-s", "-o", "/dev/null", "-m", "10", "-w", "%{http_code} %{remote_ip}", url]));
+        }
+        // UDP: DNS queries straight to public resolvers
+        for server in ["@1.1.1.1", "@9.9.9.9"] {
+            println!("dig {server}: {}", run("dig", &["+short", "+time=3", "+tries=1", server, "example.net", "A"]));
+        }
+        // loopback: a local server and client
+        let server = std::process::Command::new("python3")
+            .args(["-m", "http.server", "18431", "--bind", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        std::thread::sleep(Duration::from_secs(1));
+        println!("loopback curl: {}", run("curl", &["-s", "-o", "/dev/null", "-m", "5", "-w", "%{http_code}", "http://127.0.0.1:18431/"]));
+        if let Ok(mut s) = server {
+            let _ = s.kill();
+            let _ = s.wait();
+        }
+        // throughput: a known-size download
+        std::thread::sleep(Duration::from_secs(3));
+        let before = monitor.now().bandwidth.total_in;
+        let download = run(
+            "curl",
+            &["-s", "-o", "/dev/null", "-m", "60", "-w", "%{size_download} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=50000000"],
+        );
+        std::thread::sleep(Duration::from_secs(4));
+        let after = monitor.now().bandwidth.total_in;
+        let size: u64 = download.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = (after - before) as f64 / size.max(1) as f64;
+        println!("download {download} (bytes, bytes/s); captured in {} bytes; ratio {ratio:.3}", after - before);
+
+        let now = monitor.now();
+        for app in &now.apps {
+            println!("app {:<22} kind {:?} in {} out {} connections {}", app.name, app.kind, app.bandwidth.total_in, app.bandwidth.total_out, app.connections);
+            if let Some(detail) = monitor.app_detail(&app.id) {
+                for c in detail.connections.iter().take(6) {
+                    println!("    {} {} -> {} {} bytes pid {:?} host {:?}", c.protocol, c.source, c.destination, c.bytes, c.pid, c.hostname);
+                }
+            }
+        }
+        for s in &now.services {
+            println!("service {:<20} {} apps {:?}", s.name, s.confidence, s.apps);
+        }
+        for n in &now.networks {
+            println!("network {:<10} {:<30} apps {:?}", n.asn, n.organisation, n.apps);
+        }
+        let find = |name: &str| now.apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)).map(|a| a.connections);
+        println!("attributed: curl {:?} dig {:?} python3 {:?}", find("curl"), find("dig"), find("python3"));
+        let loopback = now.apps.iter().filter_map(|a| monitor.app_detail(&a.id)).flat_map(|d| d.connections).any(|c| c.destination.starts_with("127."));
+        println!("loopback traffic captured: {loopback}");
+        if now.kernel_attribution {
+            assert!(find("curl").is_some(), "short-lived curl must be attributed with kernel events");
+        }
+        assert!(ratio > 0.95, "capture must see the download");
+
+        // overhead over a quiet minute
+        std::thread::sleep(Duration::from_secs(60));
+        let quiet = overhead();
+        for (name, cpu, rss) in &quiet {
+            let earlier = idle.iter().find(|(n, ..)| n == name).map_or(0.0, |(_, c, _)| *c);
+            println!("overhead {name:<26} cpu {cpu:.2} s total, {:.2} s in the quiet minute, rss {} MiB", cpu - earlier, rss / 1024);
+        }
+
+        // history reaches disk
+        monitor.set_paused(true);
+        let db = rusqlite::Connection::open(dir.join("history.sqlite")).unwrap();
+        let totals: i64 = db.query_row("SELECT COALESCE(SUM(bytes_in), 0) FROM totals", [], |r| r.get(0)).unwrap();
+        let cells: i64 = db.query_row("SELECT COUNT(*) FROM cells", [], |r| r.get(0)).unwrap();
+        let apps: i64 = db.query_row("SELECT COUNT(*) FROM apps", [], |r| r.get(0)).unwrap();
+        println!("history on disk: {totals} bytes in, {cells} cells, {apps} apps");
+        assert!(totals > 0 && cells > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

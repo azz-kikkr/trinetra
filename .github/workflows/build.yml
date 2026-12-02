@@ -158,6 +158,25 @@ jobs:
           TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND=edge TRINETRA_BROWSER_CMD="microsoft-edge --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$PWD/browser/dist/chromium --disable-extensions-except=$PWD/browser/dist/chromium $later" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture"
+      - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture"
+      - name: Degradation without group membership (capture fails with guidance)
+        run: TRINETRA_EXPECT_FAILURE=1 TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture
+      - name: Degradation without eBPF (capture continues, socket-list attribution)
+        run: |
+          sudo setcap -r /usr/lib/Trinetra/trinetra-ebpf
+          sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture" | tee field.log
+          grep -q "kernel: false" field.log
+          sudo setcap cap_bpf,cap_perfmon=ep /usr/lib/Trinetra/trinetra-ebpf
+      - name: Keep the live test binary for validation on other Linux machines
+        run: |
+          bin=$(cargo test --release -p sniffnet --lib --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable' | head -1)
+          mkdir -p field && cp "$bin" field/trinetra-field-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-field-tests
+          path: field/
+          retention-days: 7
 
   # Real macOS functional check (Apple Silicon VM): capture access installed with the shipped
   # script, test run as the ordinary user in access_bpf. Not a substitute for interactive testing.
@@ -182,6 +201,8 @@ jobs:
         run: |
           ls -l /dev/bpf0 /dev/bpf1
           sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib monitor_live -- --ignored --nocapture
+      - name: Field validation (TCP, UDP, throughput, loopback, history)
+        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib field_validation -- --ignored --nocapture
       - name: Real browsers with the companion (temporary profiles)
         run: |
           sh browser/build.sh
