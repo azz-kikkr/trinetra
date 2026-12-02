@@ -371,6 +371,13 @@ pub struct Monitor {
     browser_error: Option<String>,
 }
 
+/// Releases what must not outlive the app: on Linux, the privileged capture helpers. Call it
+/// when the app is about to exit; capture stops.
+pub fn shutdown() {
+    #[cfg(target_os = "linux")]
+    crate::networking::capture_helper::stop_all();
+}
+
 impl Monitor {
     /// Start ordinary monitoring on the interface carrying the default route.
     #[must_use]
@@ -1394,5 +1401,22 @@ mod monitor_live {
         println!("history on disk: {totals} bytes in, {cells} cells, {apps} apps");
         assert!(totals > 0 && cells > 0);
         let _ = std::fs::remove_dir_all(&dir);
+
+        // nothing privileged outlives the app (and exit() can't block on a helper's stream)
+        shutdown();
+        #[cfg(target_os = "linux")]
+        {
+            let me = std::process::id().to_string();
+            let helpers: Vec<String> = std::fs::read_dir("/proc")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter(|stat| stat.contains("(trinetra-captur)"))
+                .filter(|stat| stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)) == Some(me.as_str()))
+                .collect();
+            println!("capture helpers left after shutdown: {}", helpers.len());
+            assert!(helpers.is_empty());
+        }
     }
 }

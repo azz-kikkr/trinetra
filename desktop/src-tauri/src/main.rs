@@ -193,6 +193,13 @@ fn main() {
             disconnect_browsers,
             browsers_connected
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|_, event| {
+                if let tauri::RunEvent::Exit = event {
+                    trinetra_core::backend::shutdown();
+                }
+            });
+        })
         .unwrap_or_else(|e| eprintln!("failed to start: {e}"));
 }

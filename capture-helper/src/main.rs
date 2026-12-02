@@ -7,9 +7,10 @@
 //! - accepts exactly one argument, an interface name that must exist on this system;
 //! - never enables promiscuous mode, takes no filters, paths or other options;
 //! - drops every capability once the capture handle is open;
-//! - writes only to standard output and exits when the reader goes away.
+//! - writes only to standard output, and exits when the app goes away: when standard input (a
+//!   pipe only the app holds) reaches end of file, or when standard output is closed.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use pcap::{Capture, Device};
@@ -38,6 +39,14 @@ fn run() -> Result<(), String> {
         .and_then(|c| c.promisc(false).snaplen(SNAPLEN).buffer_size(4 << 20).timeout(100).immediate_mode(true).open())
         .map_err(|e| e.to_string())?;
     drop_capabilities()?;
+    // The app keeps our standard input open while it wants packets. Other processes can inherit
+    // the read end of our output pipe, so a failed write alone can't be relied on to end us.
+    std::thread::spawn(|| {
+        let mut sink = [0u8; 64];
+        let mut stdin = std::io::stdin().lock();
+        while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+        std::process::exit(0);
+    });
     // "-" is standard output for pcap_dump_open
     let mut out = cap.savefile("-").map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
