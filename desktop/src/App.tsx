@@ -1,0 +1,256 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { fetchIcon, fetchNow, serviceLabel, setPaused, type NowSnapshot } from "./api";
+import About from "./About";
+import AppDetail from "./AppDetail";
+import { AppRow, displayName, totalOf, useStableRanking } from "./apps";
+import mark from "./assets/mark.png";
+import Now, { CaptureNotice } from "./Now";
+import Intel from "./Intel";
+import Welcome from "./Welcome";
+import { History, Networks, ServicePage, Services } from "./Sections";
+
+type Section = "overview" | "apps" | "services" | "networks" | "history" | "about";
+
+/** One page in the navigation stack. */
+interface Frame {
+  section: Section;
+  app?: string;
+  place?: string;
+  connection?: string;
+  service?: string;
+  intel?: string;
+  port?: number | null;
+}
+
+const SECTIONS: { id: Section; label: string; glyph: string }[] = [
+  { id: "overview", label: "Overview", glyph: "M3 12h3l3-7 4 14 3-7h5" },
+  { id: "apps", label: "Apps", glyph: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" },
+  { id: "services", label: "Services", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" },
+  { id: "networks", label: "Networks", glyph: "M5 6a2 2 0 1 0 0 .1M19 6a2 2 0 1 0 0 .1M12 18a2 2 0 1 0 0 .1M6.5 7.5l4.5 9M17.5 7.5l-4.5 9M7 6h10" },
+  { id: "history", label: "History", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
+];
+const ABOUT = { id: "about" as const, label: "About", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5" };
+const NAV = [...SECTIONS, ABOUT];
+
+function AllApps({ s, icons, onOpenApp }: { s: NowSnapshot; icons: Record<string, string>; onOpenApp: (id: string) => void }) {
+  const apps = useStableRanking(s.apps.filter((a) => totalOf(a) > 0), totalOf);
+  const max = Math.max(1, ...apps.map(totalOf));
+  return (
+    <>
+      <header className="page-header">
+        <h1 tabIndex={-1}>Apps</h1>
+        <p className="subtle">Network use since Trinetra was opened</p>
+      </header>
+      <CaptureNotice s={s} />
+      {apps.length === 0 ? (
+        <p className="subtle">No app has used the network since monitoring started.</p>
+      ) : (
+        <ul className="app-list" role="list">
+          {apps.map((a) => (
+            <AppRow
+              key={a.id}
+              app={a}
+              icon={a.iconKey ? icons[a.iconKey] : undefined}
+              share={totalOf(a) / max}
+              totals
+              onOpen={onOpenApp}
+            />
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  const [snapshot, setSnapshot] = useState<NowSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [icons, setIcons] = useState<Record<string, string>>({});
+  const [stack, setStack] = useState<Frame[]>([{ section: "overview" }]);
+  const [onboarded, setOnboarded] = useState(() => localStorage.getItem("trinetra.onboarded") === "1");
+  const requested = useRef(new Set<string>());
+  const content = useRef<HTMLElement>(null);
+  const top = stack[stack.length - 1];
+
+  useEffect(() => {
+    let busy = false;
+    const poll = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        setSnapshot(await fetchNow());
+        setError(null);
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        busy = false;
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // fetch each executable icon once the backend has it
+  useEffect(() => {
+    for (const app of snapshot?.apps ?? []) {
+      const key = app.iconKey;
+      if (!key || requested.current.has(key)) continue;
+      requested.current.add(key);
+      fetchIcon(key).then((url) => {
+        if (url) setIcons((m) => ({ ...m, [key]: url }));
+        else setTimeout(() => requested.current.delete(key), 3000);
+      });
+    }
+  }, [snapshot]);
+
+  // move focus to the new page's heading so keyboard and screen-reader users follow navigation
+  const viewKey = JSON.stringify(top) + stack.length;
+  useLayoutEffect(() => {
+    content.current?.scrollTo(0, 0);
+    const t = setTimeout(() => content.current?.querySelector<HTMLElement>("h1, h2[tabindex]")?.focus(), 0);
+    return () => clearTimeout(t);
+  }, [viewKey]);
+
+  const push = (f: Omit<Frame, "section">) => setStack((s) => [...s, { section: s[s.length - 1].section, ...f }]);
+  const back = () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key === "Escape" || (e.altKey && e.key === "ArrowLeft")) && stack.length > 1) {
+        e.preventDefault();
+        back();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const appName = (id: string) => {
+    const a = snapshot?.apps.find((x) => x.id === id);
+    if (a) return displayName(a);
+    if (id === "unattributed") return "Unidentified apps";
+    return snapshot?.appNames.find(([k]) => k === id)?.[1] ?? id;
+  };
+  const openApp = (id: string) => push({ app: id });
+  const openService = (name: string) => push({ service: name });
+  const label = (f: Frame) =>
+    f.intel
+      ? "Network intelligence"
+      : f.connection
+      ? "Connection"
+      : f.place
+        ? f.place
+        : f.app
+          ? appName(f.app)
+          : f.service !== undefined
+            ? serviceLabel(f.service)
+            : NAV.find((s) => s.id === f.section)!.label;
+
+  let page;
+  if (!onboarded) {
+    page = (
+      <Welcome
+        snapshot={snapshot}
+        onDone={() => {
+          localStorage.setItem("trinetra.onboarded", "1");
+          setOnboarded(true);
+          setStack([{ section: "overview" }]);
+        }}
+      />
+    );
+  } else if (!snapshot) {
+    page = (
+      <>
+        <h1 tabIndex={-1}>Overview</h1>
+        <p className="summary" role="status">
+          {error ? `The monitoring service isn’t responding (${error}).` : "Loading…"}
+        </p>
+      </>
+    );
+  } else if (top.intel) {
+    page = <Intel address={top.intel} port={top.port ?? null} appName={appName} />;
+  } else if (top.app) {
+    page = (
+      <AppDetail
+        id={top.app}
+        snapshot={snapshot}
+        icons={icons}
+        place={top.place ?? null}
+        connectionId={top.connection ?? null}
+        appName={appName}
+        onOpenPlace={(p) => push({ app: top.app, place: p })}
+        onOpenConnection={(c) => c && push({ app: top.app, place: top.place, connection: c })}
+        onOpenService={openService}
+        onIntel={(address, port) => push({ intel: address, port })}
+      />
+    );
+  } else if (top.service !== undefined) {
+    page = <ServicePage name={top.service} appName={appName} onOpenApp={openApp} />;
+  } else if (top.section === "about") {
+    page = <About onWelcome={() => setOnboarded(false)} />;
+  } else if (top.section === "apps") {
+    page = <AllApps s={snapshot} icons={icons} onOpenApp={openApp} />;
+  } else if (top.section === "services") {
+    page = <Services appName={appName} onOpenService={openService} />;
+  } else if (top.section === "networks") {
+    page = <Networks appName={appName} />;
+  } else if (top.section === "history") {
+    page = <History appName={appName} />;
+  } else {
+    page = <Now snapshot={snapshot} icons={icons} appName={appName} onOpenApp={openApp} onOpenService={openService} />;
+  }
+
+  return (
+    <div className="shell">
+      <nav className="sidebar" aria-label="Sections">
+        <div className="brand">
+          <img src={mark} alt="" width={22} height={22} />
+          Trinetra
+        </div>
+        <ul role="list">
+          {NAV.map((s) => (
+            <li key={s.id} className={s.id === "about" ? "nav-end" : undefined}>
+              <button
+                type="button"
+                className="nav-item"
+                aria-current={top.section === s.id && stack.length === 1 ? "page" : undefined}
+                data-active={top.section === s.id || undefined}
+                onClick={() => setStack([{ section: s.id }])}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d={s.glyph} />
+                </svg>
+                {s.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {snapshot && snapshot.state !== "failed" && (
+          <div className="status">
+            <span className={snapshot.paused ? "pulse paused" : "pulse"} aria-hidden="true" />
+            <span role="status">{snapshot.paused ? "Paused" : "Monitoring"}</span>
+            <button
+              type="button"
+              className="link"
+              onClick={() => setPaused(!snapshot.paused).then(() => fetchNow().then(setSnapshot))}
+            >
+              {snapshot.paused ? "Resume" : "Pause"}
+            </button>
+          </div>
+        )}
+      </nav>
+      <main className="content" ref={content}>
+        <div className="page">
+          {stack.length > 1 && (
+            <button type="button" className="back" onClick={back}>
+              <span aria-hidden="true">‹ </span>
+              {label(stack[stack.length - 2])}
+            </button>
+          )}
+          {page}
+        </div>
+      </main>
+    </div>
+  );
+}

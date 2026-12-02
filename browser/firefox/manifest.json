@@ -1,0 +1,34 @@
+{
+  "manifest_version": 2,
+  "name": "Trinetra Companion",
+  "version": "0.3.0",
+  "description": "Tells the Trinetra desktop app which websites your tabs use. Only host names and server addresses are shared, and only with the app on this computer.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "companion@trinetra.app",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "nativeMessaging",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "companion.js"
+    ],
+    "persistent": true
+  },
+  "incognito": "not_allowed",
+  "icons": {
+    "48": "icon-48.png",
+    "96": "icon-96.png"
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "trinetra"
+version = "0.1.0"
+description = "Trinetra desktop presentation layer (Tauri)"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+trinetra_core = { package = "sniffnet", path = "../.." }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"

@@ -1,0 +1,577 @@
+//! Website activity reported by the browser companion extension through its native messaging
+//! host, received over a local socket (a named pipe on Windows). Only host names, server addresses
+//! and request counts arrive here; no URLs, titles or content. Host/address observations are kept
+//! briefly as evidence for identifying the browser's connections.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::net::IpAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use interprocess::local_socket::traits::ListenerExt as _;
+use interprocess::local_socket::{GenericNamespaced, ListenerOptions, ToNsName};
+use serde::{Deserialize, Serialize};
+
+use super::services;
+
+/// Must match the native host's `SOCKET_NAME`.
+pub const SOCKET_NAME: &str = "trinetra.browser";
+/// Native messaging host name used by the companion extensions.
+const HOST_NAME: &str = "trinetra";
+pub const FIREFOX_EXTENSION_ID: &str = "companion@trinetra.app";
+/// Fixed by the public key in `browser/chromium/manifest.json`.
+pub const CHROMIUM_EXTENSION_ID: &str = "hpihkdnccobogdkjdecplgbceiolknjm";
+
+/// The browser a process belongs to, for matching companion reports to that browser's connections.
+#[must_use]
+pub fn browser_of_process(stem: &str) -> Option<&'static str> {
+    match stem.to_ascii_lowercase().as_str() {
+        "firefox" => Some("firefox"),
+        "chrome" => Some("chrome"),
+        "msedge" => Some("edge"),
+        "brave" => Some("brave"),
+        _ => None,
+    }
+}
+
+fn browser_kind(name: Option<&str>) -> Option<&'static str> {
+    match name.unwrap_or("firefox") {
+        "firefox" => Some("firefox"),
+        "chrome" => Some("chrome"),
+        "edge" => Some("edge"),
+        "brave" => Some("brave"),
+        _ => None,
+    }
+}
+
+/// Which browser sent a message (absent in companion versions before 0.3: Firefox).
+#[derive(Deserialize)]
+struct Envelope {
+    browser: Option<String>,
+}
+const MAX_LINE: u64 = 1 << 20;
+const MAX_SITES: usize = 300;
+const MAX_HOSTS_PER_SITE: usize = 200;
+const MAX_ADDRESSES_PER_HOST: usize = 4;
+/// Websites without activity for this long are forgotten.
+const RETAIN: Duration = Duration::from_hours(1);
+/// The companion counts as connected if it reported this recently (it resends context every 30 s).
+const CONNECTED_WITHIN: Duration = Duration::from_secs(75);
+/// Host/address observations older than this are no longer used as evidence.
+const OBSERVATION_RETAIN: Duration = Duration::from_mins(30);
+const MAX_OBSERVED_ADDRESSES: usize = 20_000;
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Message {
+    Tabs { tabs: Vec<Tab> },
+    Activity { requests: Vec<Request> },
+    /// Current tabs and recently contacted hosts, resent periodically and after reconnecting
+    Context { tabs: Vec<Tab>, hosts: Vec<RecentHost> },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentHost {
+    host: String,
+    ip: IpAddr,
+    /// Seconds since the browser last loaded something from this host and address
+    age_secs: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tab {
+    tab_id: i64,
+    site: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    tab_id: i64,
+    site: String,
+    host: String,
+    ip: Option<IpAddr>,
+    requests: u64,
+    cached: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    requests: u64,
+    cached: u64,
+}
+
+impl Counters {
+    fn add(&mut self, r: &Request) {
+        self.requests += r.requests;
+        self.cached += r.cached;
+    }
+}
+
+#[derive(Default)]
+struct HostStat {
+    counters: Counters,
+    addresses: Vec<IpAddr>,
+}
+
+struct Site {
+    counters: Counters,
+    hosts: HashMap<String, HostStat>,
+    last_seen: Instant,
+}
+
+#[derive(Default)]
+pub struct BrowserActivity {
+    last_message: Option<Instant>,
+    /// tab id -> host name of the page shown
+    tabs: HashMap<i64, String>,
+    /// registrable domain of the page (e.g. youtube.com) -> what its tabs loaded
+    sites: HashMap<String, Site>,
+    /// server address -> hosts a browser loaded from it, which browser, and when
+    seen: HashMap<IpAddr, Vec<(String, &'static str, Instant)>>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSummary {
+    pub host: String,
+    pub service: Option<&'static str>,
+    pub requests: u64,
+    pub addresses: Vec<IpAddr>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WebsiteSummary {
+    /// Registrable domain of the page, e.g. `youtube.com`
+    pub site: String,
+    pub service: Option<&'static str>,
+    pub open_tabs: usize,
+    pub requests: u64,
+    /// Requests answered from the browser cache (no network transfer)
+    pub cached: u64,
+    /// Hosts under the same registrable domain as the page
+    /// Bytes of recent Firefox connections to addresses only this website's tabs used (from capture)
+    pub measured_bytes: u64,
+    /// Bytes of recent Firefox connections to addresses this and other websites used
+    pub shared_bytes: u64,
+    pub first_party: Vec<HostSummary>,
+    /// Other hosts the page's tabs contacted
+    pub third_party: Vec<HostSummary>,
+    pub seconds_since_activity: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSnapshot {
+    pub connected: bool,
+    pub websites: Vec<WebsiteSummary>,
+}
+
+/// Registrable domain ("eTLD+1") of a host, or the host itself (IP literals, unknown suffixes).
+#[must_use]
+pub fn registrable(host: &str) -> &str {
+    psl::domain_str(host).unwrap_or(host)
+}
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+impl BrowserActivity {
+    fn observe(&mut self, host: &str, ip: IpAddr, browser: &'static str, at: Instant) {
+        if !self.seen.contains_key(&ip) && self.seen.len() >= MAX_OBSERVED_ADDRESSES {
+            return;
+        }
+        let hosts = self.seen.entry(ip).or_default();
+        if let Some(i) = hosts.iter().position(|(h, b, _)| h == host && *b == browser) {
+            hosts[i].2 = hosts[i].2.max(at);
+        } else if hosts.len() < 32 {
+            hosts.push((host.to_string(), browser, at));
+        }
+    }
+
+    /// Hosts `browser` loaded from `ip` between `from` and `to`, most recent first.
+    #[must_use]
+    pub fn hosts_for(&self, ip: IpAddr, from: Instant, to: Instant, browser: &str) -> Vec<String> {
+        let mut v: Vec<&(String, &'static str, Instant)> = self
+            .seen
+            .get(&ip)
+            .into_iter()
+            .flatten()
+            .filter(|(_, b, at)| *b == browser && *at >= from && *at <= to)
+            .collect();
+        v.sort_by_key(|(_, _, at)| std::cmp::Reverse(*at));
+        v.into_iter().map(|(h, _, _)| h.clone()).collect()
+    }
+
+    fn set_tabs(&mut self, tabs: Vec<Tab>) {
+        self.tabs = tabs
+            .into_iter()
+            .filter(|t| valid_host(&t.site))
+            .map(|t| (t.tab_id, t.site))
+            .collect();
+    }
+
+    fn apply(&mut self, message: Message, browser: &'static str, now: Instant) {
+        self.last_message = Some(now);
+        match message {
+            Message::Tabs { tabs } => self.set_tabs(tabs),
+            Message::Context { tabs, hosts } => {
+                self.set_tabs(tabs);
+                for h in hosts {
+                    if valid_host(&h.host) {
+                        let at = now.checked_sub(Duration::from_secs(h.age_secs)).unwrap_or(now);
+                        self.observe(&h.host, h.ip, browser, at);
+                    }
+                }
+            }
+            Message::Activity { requests } => {
+                for r in requests {
+                    if !valid_host(&r.site) || !valid_host(&r.host) {
+                        continue;
+                    }
+                    if let Some(ip) = r.ip {
+                        self.observe(&r.host, ip, browser, now);
+                    }
+                    self.tabs.entry(r.tab_id).or_insert_with(|| r.site.clone());
+                    let key = registrable(&r.site).to_string();
+                    if !self.sites.contains_key(&key) && self.sites.len() >= MAX_SITES {
+                        self.evict_oldest();
+                    }
+                    let site = self.sites.entry(key).or_insert_with(|| Site {
+                        counters: Counters::default(),
+                        hosts: HashMap::new(),
+                        last_seen: now,
+                    });
+                    site.last_seen = now;
+                    site.counters.add(&r);
+                    if !site.hosts.contains_key(&r.host) && site.hosts.len() >= MAX_HOSTS_PER_SITE {
+                        continue;
+                    }
+                    let host = site.hosts.entry(r.host.clone()).or_default();
+                    host.counters.add(&r);
+                    if let Some(ip) = r.ip
+                        && !host.addresses.contains(&ip)
+                        && host.addresses.len() < MAX_ADDRESSES_PER_HOST
+                    {
+                        host.addresses.push(ip);
+                    }
+                }
+            }
+        }
+        self.sites.retain(|_, s| now.duration_since(s.last_seen) < RETAIN);
+        self.seen.retain(|_, hosts| {
+            hosts.retain(|(_, _, at)| now.duration_since(*at) < OBSERVATION_RETAIN);
+            !hosts.is_empty()
+        });
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some(oldest) = self
+            .sites
+            .iter()
+            .min_by_key(|(_, s)| s.last_seen)
+            .map(|(k, _)| k.clone())
+        {
+            self.sites.remove(&oldest);
+        }
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> BrowserSnapshot {
+        let now = Instant::now();
+        let mut websites: Vec<WebsiteSummary> = self
+            .sites
+            .iter()
+            .map(|(site, s)| {
+                let summary = |host: &String, h: &HostStat| HostSummary {
+                    host: host.clone(),
+                    service: services::service_for_host(host),
+                    requests: h.counters.requests,
+                    addresses: h.addresses.clone(),
+                };
+                let (mut first, mut third): (Vec<_>, Vec<_>) = s
+                    .hosts
+                    .iter()
+                    .partition(|(host, _)| registrable(host) == site.as_str());
+                let by_requests = |v: &mut Vec<(&String, &HostStat)>| {
+                    v.sort_by_key(|(h, s)| (std::cmp::Reverse(s.counters.requests), (*h).clone()));
+                };
+                by_requests(&mut first);
+                by_requests(&mut third);
+                WebsiteSummary {
+                    site: site.clone(),
+                    service: services::service_for_host(site),
+                    open_tabs: self.tabs.values().filter(|t| registrable(t) == site.as_str()).count(),
+                    requests: s.counters.requests,
+                    cached: s.counters.cached,
+                    measured_bytes: 0,
+                    shared_bytes: 0,
+                    first_party: first.into_iter().map(|(h, s)| summary(h, s)).collect(),
+                    third_party: third.into_iter().map(|(h, s)| summary(h, s)).collect(),
+                    seconds_since_activity: now.duration_since(s.last_seen).as_secs(),
+                }
+            })
+            .collect();
+        websites.sort_by_key(|w| (std::cmp::Reverse(w.requests), w.site.clone()));
+        BrowserSnapshot {
+            connected: self.last_message.is_some_and(|t| now.duration_since(t) < CONNECTED_WITHIN),
+            websites,
+        }
+    }
+}
+
+/// Registers the native messaging host for Firefox, Chrome, Edge and Brave, for the current user
+/// only. Manifests are written to `dir`; `host` is the host executable. Done when the user asks.
+///
+/// # Errors
+/// When a manifest can't be written or registered.
+pub fn register_hosts(dir: &Path, host: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let manifest = |extra: (&str, serde_json::Value)| {
+        let mut m = serde_json::json!({
+            "name": HOST_NAME,
+            "description": "Trinetra browser companion host",
+            "path": host,
+            "type": "stdio",
+        });
+        m[extra.0] = extra.1;
+        m.to_string()
+    };
+    let firefox = dir.join("firefox.json");
+    let chromium = dir.join("chromium.json");
+    std::fs::write(&firefox, manifest(("allowed_extensions", serde_json::json!([FIREFOX_EXTENSION_ID]))))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &chromium,
+        manifest(("allowed_origins", serde_json::json!([format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/")]))),
+    )
+    .map_err(|e| e.to_string())?;
+    for location in host_locations() {
+        let manifest = if location.to_lowercase().contains("mozilla") { &firefox } else { &chromium };
+        register(&location, manifest).map_err(|e| format!("{location}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Removes what [`register_hosts`] added.
+pub fn unregister_hosts(dir: &Path) {
+    for location in host_locations() {
+        unregister(&location);
+    }
+    let _ = std::fs::remove_file(dir.join("firefox.json"));
+    let _ = std::fs::remove_file(dir.join("chromium.json"));
+}
+
+#[cfg(windows)]
+fn host_locations() -> Vec<String> {
+    [
+        "Software\\Mozilla\\NativeMessagingHosts",
+        "Software\\Google\\Chrome\\NativeMessagingHosts",
+        "Software\\Microsoft\\Edge\\NativeMessagingHosts",
+        "Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts",
+    ]
+    .into_iter()
+    .map(|k| format!("HKCU\\{k}\\{HOST_NAME}"))
+    .collect()
+}
+
+#[cfg(windows)]
+fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output()
+}
+
+#[cfg(windows)]
+fn register(key: &str, manifest: &Path) -> Result<(), String> {
+    let path = manifest.to_string_lossy();
+    let out = reg(&["add", key, "/ve", "/t", "REG_SZ", "/d", &path, "/f"]).map_err(|e| e.to_string())?;
+    out.status
+        .success()
+        .then_some(())
+        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
+
+#[cfg(windows)]
+fn unregister(key: &str) {
+    let _ = reg(&["delete", key, "/f"]);
+}
+
+/// Native messaging manifests are files in per-browser folders on Linux.
+#[cfg(not(windows))]
+fn host_locations() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    [
+        ".mozilla/native-messaging-hosts",
+        ".config/google-chrome/NativeMessagingHosts",
+        ".config/microsoft-edge/NativeMessagingHosts",
+        ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
+    ]
+    .into_iter()
+    .map(|d| format!("{home}/{d}/{HOST_NAME}.json"))
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn register(target: &str, manifest: &Path) -> Result<(), String> {
+    let target = Path::new(target);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(manifest, target).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn unregister(target: &str) {
+    let _ = std::fs::remove_file(target);
+}
+
+/// Listens for the native messaging host. Returns `Err` when the local socket can't be created.
+///
+/// # Errors
+/// When the socket name is invalid or already in use by another process.
+pub fn listen(activity: Arc<Mutex<BrowserActivity>>, paused: Arc<AtomicBool>) -> std::io::Result<()> {
+    let name = SOCKET_NAME.to_ns_name::<GenericNamespaced>()?;
+    let listener = ListenerOptions::new().name(name).create_sync()?;
+    thread::Builder::new()
+        .name("browser_companion".to_string())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let activity = activity.clone();
+                let paused = Arc::clone(&paused);
+                let _ = thread::Builder::new()
+                    .name("browser_companion_conn".to_string())
+                    .spawn(move || read_messages(stream, &activity, &paused));
+            }
+        })?;
+    Ok(())
+}
+
+fn read_messages(stream: impl Read, activity: &Mutex<BrowserActivity>, paused: &AtomicBool) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line.last() != Some(&b'\n') => return, // over-long message
+            Ok(_) => {}
+        }
+        if paused.load(Ordering::Relaxed) {
+            continue; // nothing is recorded while monitoring is paused
+        }
+        let browser = serde_json::from_slice::<Envelope>(&line)
+            .ok()
+            .and_then(|e| browser_kind(e.browser.as_deref()));
+        if let (Ok(message), Some(browser)) = (serde_json::from_slice::<Message>(&line), browser) {
+            activity
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .apply(message, browser, Instant::now());
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn apply(a: &mut BrowserActivity, json: &str) {
+        a.apply(serde_json::from_str(json).unwrap(), "firefox", Instant::now());
+    }
+
+    #[test]
+    fn groups_hosts_by_page_and_party() {
+        let mut a = BrowserActivity::default();
+        apply(&mut a, r#"{"v":1,"kind":"tabs","tabs":[{"tabId":3,"site":"www.youtube.com"}]}"#);
+        apply(
+            &mut a,
+            r#"{"v":1,"kind":"activity","requests":[
+              {"tabId":3,"site":"www.youtube.com","host":"www.youtube.com","ip":"142.250.69.206","requests":4,"cached":1,"bytesIn":5000,"bytesOut":900},
+              {"tabId":3,"site":"www.youtube.com","host":"rr1---sn-x.googlevideo.com","ip":"209.121.170.23","requests":10,"cached":0,"bytesIn":900000,"bytesOut":3000},
+              {"tabId":3,"site":"www.youtube.com","host":"m.youtube.com","ip":null,"requests":1,"cached":0,"bytesIn":10,"bytesOut":1},
+              {"tabId":3,"site":"www.youtube.com","host":"BAD HOST","ip":null,"requests":1,"cached":0,"bytesIn":1,"bytesOut":1}
+            ]}"#,
+        );
+        let s = a.snapshot();
+        assert!(s.connected);
+        let w = &s.websites[0];
+        assert_eq!((w.site.as_str(), w.service, w.open_tabs), ("youtube.com", Some("YouTube"), 1));
+        assert_eq!((w.requests, w.cached), (15, 1));
+        assert_eq!(w.first_party.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), ["www.youtube.com", "m.youtube.com"]);
+        // a different registrable domain is third party even when it serves the same service
+        assert_eq!(w.third_party[0].host, "rr1---sn-x.googlevideo.com");
+        assert_eq!(w.third_party[0].service, Some("YouTube"));
+        // observations are kept as evidence for the browser's connections
+        let ip: IpAddr = "209.121.170.23".parse().unwrap();
+        let now = Instant::now();
+        let earlier = now.checked_sub(Duration::from_secs(60)).unwrap();
+        assert_eq!(a.hosts_for(ip, earlier, now, "firefox"), ["rr1---sn-x.googlevideo.com"]);
+        assert_eq!(a.hosts_for(ip, now + Duration::from_secs(1), now + Duration::from_secs(60), "firefox"), Vec::<String>::new());
+        // another browser's connections never use Firefox's reports
+        assert_eq!(a.hosts_for(ip, earlier, now, "chrome"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn context_restores_tabs_and_recent_hosts_after_a_restart() {
+        let mut a = BrowserActivity::default();
+        apply(
+            &mut a,
+            r#"{"v":1,"kind":"context","tabs":[{"tabId":7,"site":"www.reddit.com"}],
+               "hosts":[{"host":"v.redd.it","ip":"151.101.1.140","ageSecs":120}]}"#,
+        );
+        assert_eq!(a.tabs.get(&7).map(String::as_str), Some("www.reddit.com"));
+        let now = Instant::now();
+        let hosts = a.hosts_for("151.101.1.140".parse().unwrap(), now.checked_sub(Duration::from_secs(300)).unwrap(), now, "firefox");
+        assert_eq!(hosts, ["v.redd.it"]);
+    }
+
+    #[test]
+    fn rejects_malformed_and_oversized_input() {
+        let a = Mutex::new(BrowserActivity::default());
+        let long = format!("{}\n", "x".repeat(usize::try_from(MAX_LINE).unwrap() + 10));
+        read_messages(std::io::Cursor::new(format!("not json\n{long}")), &a, &AtomicBool::new(false));
+        assert!(a.lock().unwrap().sites.is_empty());
+        assert!(a.lock().unwrap().last_message.is_none());
+    }
+}
+
+/// End-to-end check with the real native host binary (build it first, and close the app):
+/// `cargo test --release -p sniffnet --lib browser_host_live -- --ignored`
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod live {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    #[ignore = "needs target/release/trinetra-browser-host and a free socket name"]
+    fn browser_host_live() {
+        let activity = Arc::new(Mutex::new(BrowserActivity::default()));
+        listen(activity.clone(), Arc::default()).unwrap();
+        let host = concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/trinetra-browser-host");
+        let mut child = Command::new(host).stdin(Stdio::piped()).spawn().unwrap();
+        let message = br#"{"v":1,"kind":"activity","requests":[{"tabId":1,"site":"www.reddit.com","host":"www.redditstatic.com","ip":"151.101.1.140","requests":2,"cached":0,"bytesIn":1200,"bytesOut":300}]}"#;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&u32::try_from(message.len()).unwrap().to_le_bytes()).unwrap();
+        stdin.write_all(message).unwrap();
+        drop(stdin);
+        child.wait().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let snapshot = activity.lock().unwrap().snapshot();
+        assert_eq!(snapshot.websites[0].site, "reddit.com");
+        assert_eq!(snapshot.websites[0].third_party[0].host, "www.redditstatic.com");
+    }
+}

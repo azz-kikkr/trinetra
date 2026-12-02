@@ -1,0 +1,187 @@
+//! Trinetra desktop shell: the real capture backend exposed over Tauri's in-process IPC.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use base64::Engine as _;
+use tauri::Manager as _;
+use trinetra_core::backend::browser::{self, BrowserSnapshot};
+use trinetra_core::backend::history::{NetworkTotal, ServiceTotal};
+use trinetra_core::backend::intel::{self, Measurement, Routing};
+use trinetra_core::backend::{AppDetail, HistorySnapshot, LocalIntel, Monitor, NowSnapshot, ServiceDetail, Summary};
+
+#[tauri::command]
+fn now(monitor: tauri::State<'_, Monitor>) -> NowSnapshot {
+    monitor.now()
+}
+
+#[tauri::command]
+fn services(monitor: tauri::State<'_, Monitor>) -> Vec<ServiceTotal> {
+    monitor.services()
+}
+
+#[tauri::command]
+fn service_detail(monitor: tauri::State<'_, Monitor>, name: String) -> Option<ServiceDetail> {
+    monitor.service_detail(&name)
+}
+
+#[tauri::command]
+fn networks(monitor: tauri::State<'_, Monitor>) -> Vec<NetworkTotal> {
+    monitor.networks()
+}
+
+#[tauri::command]
+fn history(monitor: tauri::State<'_, Monitor>) -> HistorySnapshot {
+    monitor.history()
+}
+
+#[tauri::command]
+fn set_history_retention(monitor: tauri::State<'_, Monitor>, hours: u64) {
+    monitor.set_history_retention(hours);
+}
+
+fn native_messaging_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|d| d.join("native-messaging"))
+        .map_err(|e| e.to_string())
+}
+
+/// Lets Firefox, Chrome, Edge and Brave start the companion host (current user only).
+#[tauri::command]
+fn connect_browsers(app: tauri::AppHandle) -> Result<(), String> {
+    let host = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(if cfg!(windows) { "trinetra-browser-host.exe" } else { "trinetra-browser-host" });
+    if !host.is_file() {
+        return Err(format!("The browser helper is missing: {}", host.display()));
+    }
+    browser::register_hosts(&native_messaging_dir(&app)?, &host)
+}
+
+#[tauri::command]
+fn disconnect_browsers(app: tauri::AppHandle) -> Result<(), String> {
+    browser::unregister_hosts(&native_messaging_dir(&app)?);
+    Ok(())
+}
+
+#[tauri::command]
+fn browsers_connected(app: tauri::AppHandle) -> bool {
+    native_messaging_dir(&app).is_ok_and(|d| d.join("firefox.json").is_file())
+}
+
+#[tauri::command]
+fn summary(monitor: tauri::State<'_, Monitor>, since: u64) -> Summary {
+    monitor.summary(since)
+}
+
+#[tauri::command]
+fn set_paused(monitor: tauri::State<'_, Monitor>, paused: bool) {
+    monitor.set_paused(paused);
+}
+
+#[tauri::command]
+fn delete_history(monitor: tauri::State<'_, Monitor>) {
+    monitor.delete_history();
+}
+
+#[tauri::command]
+fn local_intel(monitor: tauri::State<'_, Monitor>, address: std::net::IpAddr) -> LocalIntel {
+    monitor.intel(address)
+}
+
+/// Queries RIPEstat; the UI calls this only when the user asks.
+#[tauri::command]
+async fn routing(address: std::net::IpAddr) -> Result<Routing, String> {
+    intel::routing(address).await
+}
+
+/// Sends probes to `address`; the UI calls this only when the user asks.
+#[tauri::command]
+async fn measure(address: std::net::IpAddr, port: Option<u16>) -> Result<Measurement, String> {
+    tauri::async_runtime::spawn_blocking(move || intel::measure(address, port))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn browser(monitor: tauri::State<'_, Monitor>) -> BrowserSnapshot {
+    monitor.browser()
+}
+
+#[tauri::command]
+fn app_detail(monitor: tauri::State<'_, Monitor>, id: String) -> Option<AppDetail> {
+    monitor.app_detail(&id)
+}
+
+/// Executable icon as a data URL.
+#[tauri::command]
+fn app_icon(monitor: tauri::State<'_, Monitor>, key: String) -> Option<String> {
+    let icon = monitor.icon(&key)?;
+    let data = base64::engine::general_purpose::STANDARD.encode(&icon.bytes);
+    Some(format!("data:{};base64,{data}", icon.mime))
+}
+
+/// Shrink the default window when it would not fit the screen (small displays at 125–150% scaling).
+fn fit_to_work_area(w: &tauri::WebviewWindow) {
+    let (Ok(Some(monitor)), Ok(size)) = (w.current_monitor(), w.outer_size()) else {
+        return;
+    };
+    let area = monitor.work_area().size;
+    let width = size.width.min(area.width * 9 / 10);
+    let height = size.height.min(area.height * 9 / 10);
+    if (width, height) != (size.width, size.height) {
+        let _ = w.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = w.center();
+    }
+}
+
+/// Makes Npcap's DLL folder findable before the delay-loaded `wpcap.dll` is first used.
+#[cfg(windows)]
+fn add_npcap_to_dll_path() {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let npcap = std::path::Path::new(&root).join("System32").join("Npcap");
+    if npcap.join("wpcap.dll").is_file() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![npcap];
+        dirs.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            // SAFETY: called first thing in main, before any other thread exists.
+            unsafe { std::env::set_var("PATH", joined) };
+        }
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    add_npcap_to_dll_path();
+    tauri::Builder::default()
+        .setup(|app| {
+            // history database lives in the app's local data folder
+            app.manage(Monitor::start(app.path().app_local_data_dir().ok()));
+            if let Some(w) = app.get_webview_window("main") {
+                fit_to_work_area(&w);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            now,
+            app_detail,
+            app_icon,
+            browser,
+            services,
+            service_detail,
+            networks,
+            history,
+            set_history_retention,
+            local_intel,
+            routing,
+            measure,
+            summary,
+            set_paused,
+            delete_history,
+            connect_browsers,
+            disconnect_browsers,
+            browsers_connected
+        ])
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|e| eprintln!("failed to start: {e}"));
+}

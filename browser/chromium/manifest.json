@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Trinetra Companion",
+  "version": "0.3.0",
+  "description": "Tells the Trinetra desktop app which websites your tabs use. Only host names and server addresses are shared, and only with the app on this computer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp3sLluj7cXDrbw67p+H4WAOXgSoiIJDbfhOP0k71llcp6mb/UJhWLLJwH7VuAEafbPqWNhEELYD32qkg7QpNbQRUfaQXXMIp8repfJpAfGyR1WvDtFmogwJRi/qBRtZYuRXt7ch/L0/IcZyneoDH8W7fo12us3mCpsA7sa3DHzA48sowVCEE15MnyUR63DlpiWqq8cYYnGrdmQLHnC3dSHiDHnWjFXXtXWv0M/R/qxWZ3/OE6YgPvDf0j2ucmEZMyWwjF5A24rUstVlJASdQ7TjgT5E1MEOv2k6s0egYQggMD1UyFriaJ+gQYY+Qdqh4znpMFfq5Ql/h7aOMx+UF+wIDAQAB",
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "companion.js"
+  },
+  "incognito": "not_allowed",
+  "icons": {
+    "48": "icon-48.png",
+    "96": "icon-96.png"
+  }
+}
