@@ -15,6 +15,7 @@ include = [
     "/README.md",
     "/resources/embedded_icons/**/*.svg",
     "/resources/DB/*.mmdb",
+    "/resources/atlas/*.json",
     "/resources/fonts/subset/*.ttf",
     "/resources/logos/trinetra/icon.png",
     "/resources/logos/trinetra/icon.ico",
