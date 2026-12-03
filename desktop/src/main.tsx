@@ -5,9 +5,10 @@ import Flyout from "./glance/Flyout";
 import Hud from "./glance/Hud";
 import "./styles.css";
 
-// One bundle, several windows: the Glance flyout and HUD windows load index.html#/flyout and #/hud.
+// One bundle, several windows: the Glance flyout (and pinned widget) and HUD windows load
+// index.html#/flyout[?pinned=1] and index.html#/hud.
 const route = window.location.hash;
-const Root = route === "#/flyout" ? Flyout : route === "#/hud" ? Hud : App;
+const Root = route.startsWith("#/flyout") ? Flyout : route.startsWith("#/hud") ? Hud : App;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

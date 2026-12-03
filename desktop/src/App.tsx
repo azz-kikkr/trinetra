@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { fetchIcon, fetchNow, serviceLabel, setPaused, type NowSnapshot } from "./api";
 import About from "./About";
 import AppDetail from "./AppDetail";
@@ -112,6 +113,14 @@ export default function App() {
 
   const push = (f: Omit<Frame, "section">) => setStack((s) => [...s, { section: s[s.length - 1].section, ...f }]);
   const back = () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
+
+  // Glance (tray, flyout, hotkey) asks the main window to show a section: event "navigate", payload a Section
+  useEffect(() => {
+    const off = listen<Section>("navigate", (e) => setStack([{ section: e.payload }]));
+    return () => {
+      off.then((f) => f());
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
