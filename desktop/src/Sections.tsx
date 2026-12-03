@@ -110,26 +110,6 @@ export function networkRows(networks: NetworkTotal[], appName: (id: string) => s
   }));
 }
 
-function Websites({ onOpenService }: { onOpenService: (name: string) => void }) {
-  const browser = usePoll(fetchBrowser, []);
-  if (!browser) return null;
-  if (!browser.connected && browser.websites.length === 0) {
-    return (
-      <p className="subtle">
-        Connect your browser (Firefox, Chrome, Edge or Brave) from the welcome guide in About to see websites and tabs.
-        The companion shares only host names and server addresses, and only with this app.
-      </p>
-    );
-  }
-  return (
-    <ul className="plain-list" role="list">
-      {browser.websites.map((w) => (
-        <WebsiteRow key={w.site} w={w} onOpenService={onOpenService} />
-      ))}
-    </ul>
-  );
-}
-
 function WebsiteRow({ w, onOpenService }: { w: WebsiteSummary; onOpenService: (name: string) => void }) {
   const tabs = w.openTabs ? `${w.openTabs} open ${w.openTabs === 1 ? "tab" : "tabs"}` : "No open tab";
   const third = w.thirdParty.length;
@@ -184,10 +164,6 @@ export function Services({ appName, onOpenService }: { appName: (id: string) => 
             rows={serviceRows(services ?? [], appName, onOpenService)}
             empty="No traffic recorded yet."
           />
-        </section>
-        <section>
-          <h2 className="list-title">Websites in your browsers</h2>
-          <Websites onOpenService={onOpenService} />
         </section>
       </div>
     </>

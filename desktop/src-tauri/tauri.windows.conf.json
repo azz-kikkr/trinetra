@@ -3,9 +3,6 @@
     "targets": [
       "nsis"
     ],
-    "resources": {
-      "../../target/release/trinetra-browser-host.exe": "trinetra-browser-host.exe"
-    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

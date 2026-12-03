@@ -422,9 +422,14 @@ impl Monitor {
         let _ = thread::Builder::new()
             .name("monitor".to_string())
             .spawn(move || run(&worker_state));
-        let browser_error = browser::listen(Arc::clone(&browser), Arc::clone(&paused))
-            .err()
-            .map(|e| e.to_string());
+        // The browser companion is retired (v0.3): its listener runs only when explicitly enabled
+        // for development with TRINETRA_BROWSER_COMPANION=1. Services are identified from network
+        // evidence (DNS, TLS, QUIC, addresses and ASNs) alone.
+        let browser_error = if std::env::var_os("TRINETRA_BROWSER_COMPANION").is_some_and(|v| v == "1") {
+            browser::listen(Arc::clone(&browser), Arc::clone(&paused)).err().map(|e| e.to_string())
+        } else {
+            None
+        };
         Self {
             state,
             browser,

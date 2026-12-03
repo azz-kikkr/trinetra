@@ -29,10 +29,9 @@ body:
         - label: Apps appeared with live traffic
         - label: Services and networks (ASN) appeared
         - label: History was still there after reopening
-        - label: Browser companion connected (say which browser below)
         - label: Uninstalled cleanly
   - type: textarea
     id: notes
     attributes:
       label: Notes
-      description: What didn't work, error messages, browsers tried.
+      description: What didn't work, error messages.

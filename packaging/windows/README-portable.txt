@@ -3,7 +3,6 @@ Trinetra (portable build for Windows x64)
 
 Contents
   trinetra.exe                  the app
-  trinetra-browser-host.exe     helper for the optional browser companion; keep it next to trinetra.exe
 
 Requirements
   - Npcap (https://npcap.com) must be installed, exactly as for the installer build. Trinetra starts
@@ -17,6 +16,3 @@ Notes
   - Nothing runs as administrator and nothing is installed into the system.
   - Closing the window keeps Trinetra monitoring in the notification area (tray). Use the tray
     icon's menu, "Quit Trinetra", to stop it.
-  - If you connect the browser companion, the browsers remember the path of
-    trinetra-browser-host.exe: reconnect it from Trinetra after moving this folder.
-  - To remove: quit Trinetra, delete this folder, and optionally delete the per-user folder above.

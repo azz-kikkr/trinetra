@@ -22,7 +22,7 @@ export default function About({ onWelcome }: { onWelcome: () => void }) {
                 {version && <p className="subtle">Version {version}</p>}
             </header>
             <button type="button" className="link" onClick={onWelcome}>
-                Show the welcome guide (capture, browser companion, privacy)
+                Show the welcome guide (capture, privacy)
             </button>
             <p className="lead">
                 See which apps on this computer use the network, where their

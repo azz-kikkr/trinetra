@@ -117,7 +117,7 @@ function filterFor(e: MetroEdge, byId: Map<string, MetroNode>): TrafficFilter | 
 
 const CONF_TEXT = {
   observed: "Observed: a server name seen in these connections names the service",
-  inferred: "Inferred: matched from a DNS answer or the browser companion, not confirmed",
+  inferred: "Inferred: matched from a DNS answer, not confirmed in the connection",
   unknown: "Unknown: no evidence identified the service or network",
 } as const;
 
@@ -570,7 +570,7 @@ export default function Metro({ snapshot, icons }: { snapshot: NowSnapshot; icon
       <footer className="footnote">
         This diagram shows which services and networks (autonomous systems) your apps’ traffic was attributed to over the
         last {windowLabel}. It is not the physical path packets take through the Internet. Services are observed from
-        server names in the connections, or inferred from DNS answers and the browser companion; unknown stays unknown.
+        server names in the connections, or inferred from DNS answers; unknown stays unknown.
         {g && g.foldedBytes > 0 && ` ${formatBytes(g.foldedBytes)} from very busy seconds is counted for its app without service or network detail.`}
       </footer>
     </>

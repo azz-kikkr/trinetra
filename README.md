@@ -24,7 +24,6 @@ account. No advertising.
 | Windows 10/11 x64 | Installer (`.exe`) or portable `.zip`; needs [Npcap](https://npcap.com/#download) | **Stable** (v0.2); v0.3 RC validated on one laptop |
 | Linux x64 (Ubuntu 24.04 and similar) | `.deb`, `.AppImage` | **Beta**: capture and app identification validated on a real machine; desktop session not yet tested |
 | macOS 12+ Apple Silicon and Intel | `.dmg` (`aarch64`, `x64`), not signed or notarized | **Experimental**: CI virtual machines only |
-| Firefox, Chrome, Edge, Brave, Chromium | Companion extension (`.zip`), optional | Manual install; not in browser stores yet. Safari not supported |
 
 What each platform supports, and how it was validated: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
@@ -58,7 +57,7 @@ answer.
   view, TCP handshake, retransmission and window analysis, display and capture filters, and
   Wireshark/TShark integration when installed. See [`docs/CAPTURE.md`](docs/CAPTURE.md).
 - **Service attribution and explicit confidence**: services are named from evidence on your own
-  machine (TLS and QUIC server names, DNS answers, optionally your browser). Every name is
+  machine (TLS and QUIC server names, DNS answers, addresses and ASNs). Every name is
   *seen*, *inferred* or *not identified*. Unknown traffic is shown as unknown, never guessed.
 - **Copy anything, investigate anything**: hover any value to copy it, right-click an address or
   ASN for actions, and search with Ctrl+K.
@@ -113,19 +112,14 @@ Trinetra's interface never runs as root or administrator and holds no special pr
   connections may show as unidentified. macOS offers exact attribution only to signed Network
   Extensions, which Trinetra does not have.
 
-## Browser companion (optional)
+## Browser companion: retired
 
-Browsers encrypt the names of the sites they visit. The companion extension (Firefox, Chrome,
-Edge, Brave and Chromium on Windows, Linux and macOS) tells Trinetra which host names your tabs loaded from which server addresses — never
-page addresses, content, cookies or passwords, and only to the local app. Trinetra uses this as
-*inferred* evidence for that browser's own connections, never another browser's. Safari is not
-supported yet (see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md#safari-blocked)).
-
-The companion is **not published in browser stores yet**. Download
-`trinetra-companion-0.3.0-rc.1-chromium.zip` or `…-firefox.zip` from the release. Chromium browsers
-load it unpacked in developer mode; Firefox release builds keep only Mozilla-signed extensions,
-so for now it is loaded as a temporary add-on, removed when Firefox restarts. Steps:
-[`docs/INSTALL.md`](docs/INSTALL.md#browser-companion-optional).
+The optional browser extension of v0.1–v0.2 is retired as of v0.3.0 and no longer shipped.
+Services are identified from network evidence (DNS answers, TLS and QUIC server names,
+addresses and ASNs), and anything Trinetra can't confirm is marked *inferred* or *not
+identified*. Trinetra removes its old browser registration automatically; to remove the
+extension, see [docs/INSTALL.md](docs/INSTALL.md#removing-a-previously-installed-browser-companion).
+The source stays in `browser/` and in the project history.
 
 ## Privacy and local storage
 
@@ -160,7 +154,8 @@ does not request this and shows that traffic like any other.
   collectors elsewhere observed; only traceroute is measured from your computer, and the networks
   between your provider and a destination are not observed.
 - Your internet provider is not identified locally.
-- The browser companion is not store-signed (see above). Safari is not supported.
+- The browser companion is retired in v0.3 (see above): browser traffic is named from network
+  evidence only, so more of it shows as *inferred* or *not identified*.
 - The macOS app is not signed or notarized; Linux packages are not signed.
 - **v0.3 release candidate:** Metro, River, Atlas, Packet Laboratory and Glance were validated
   on one Windows 11 laptop only. On Linux and macOS they are built but not yet tested
@@ -175,7 +170,7 @@ does not request this and shows that traffic like any other.
   [Privacy](docs/PRIVACY.md) · [Platform and browser compatibility](docs/COMPATIBILITY.md)
 - [Capture modes and retention](docs/CAPTURE.md) · [Internet Atlas sources](docs/INTELLIGENCE.md) ·
   [Live-testing checklist](docs/TESTING.md)
-- [Browser companion](browser/README.md) · [Contributing](CONTRIBUTING.md) ·
+- [Contributing](CONTRIBUTING.md) ·
   [Security policy](SECURITY.md)
 
 Tried Trinetra on a Linux desktop or a Mac? A
@@ -192,7 +187,6 @@ Npcap and the [Npcap SDK](https://npcap.com/#download).
 ```powershell
 # from a "x64 Native Tools" prompt, with the Npcap SDK's Lib\x64 on LIB
 set LIB=%LIB%;C:\path\to\npcap-sdk\Lib\x64
-cargo build --release -p trinetra-browser-host
 cd desktop
 npm install
 npx tauri build          # installer in target\release\bundle\nsis
@@ -201,16 +195,15 @@ npx tauri build          # installer in target\release\bundle\nsis
 **Linux** (Ubuntu 24.04): install `clang libelf-dev zlib1g-dev pkg-config libpcap-dev
 libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
 libfontconfig1-dev libasound2-dev`, then
-`cargo build --release -p trinetra-browser-host -p trinetra-capture -p trinetra-ebpf` and
+`cargo build --release -p trinetra-capture -p trinetra-ebpf` and
 `cd desktop && npm install && npx tauri build` (DEB and AppImage).
 
 **macOS:** Xcode command line tools, Rust and Node.js 20+; then
-`cargo build --release -p trinetra-browser-host` and `cd desktop && npm install && npx tauri build`
+`cd desktop && npm install && npx tauri build`
 (app and DMG).
 
 `cargo test -p sniffnet --lib` runs the engine and backend tests. Live checks on a real machine
-are the ignored tests `monitor_live`, `browser_host_live` and `browser_end_to_end_live`. The
-browser extensions are assembled with `browser\build.ps1` (Windows) or `browser/build.sh`.
+are the ignored tests `monitor_live`, `field_validation` and `packets::tests::live_header_mode`.
 
 ## License and acknowledgments
 

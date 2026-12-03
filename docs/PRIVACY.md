@@ -12,10 +12,6 @@ no advertising, and it sends nothing about your traffic to the project or to any
   files stay in the app's data folder until you delete them. See [CAPTURE.md](CAPTURE.md).
 - **Which app owns each connection**, from your operating system's list of open connections and,
   where available, kernel events (Windows ETW as administrator; Linux eBPF).
-- **The browser companion (optional)**: for each tab, the host names the browser loaded and the
-  server address each one came from. Never full addresses (paths, query strings), page content,
-  titles, cookies, form data or passwords. Private and incognito windows are excluded. Reports go
-  only to the Trinetra app on the same computer, through native messaging.
 
 ## What Trinetra stores
 

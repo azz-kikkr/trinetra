@@ -44,23 +44,9 @@ Some connections end before Trinetra can match them to an app.
 ## A service is shown as "inferred" or "not identified"
 
 Expected. Trinetra shows *seen in the connection* only when the name was in the traffic itself
-(TLS or QUIC server name). Names from DNS answers or the browser companion are *inferred*.
+(TLS or QUIC server name). Names from DNS answers are *inferred*.
 Encrypted DNS and Encrypted Client Hello hide names entirely; such traffic is *not identified*
-rather than guessed. The browser companion improves naming for browser traffic.
-
-## Browser companion doesn't connect
-
-1. Make sure you clicked *Allow browsers to connect* in Trinetra (About → *Show the welcome
-   guide*), and that Trinetra is running.
-2. Load the extension folder that matches the browser: `chromium` for Chrome, Edge, Brave and
-   Chromium; `firefox` for Firefox.
-3. **Firefox:** temporary add-ons are removed when Firefox restarts. Load it again from
-   `about:debugging`.
-4. **Chromium browsers:** the extension ID must be `hpihkdnccobogdkjdecplgbceiolknjm` (shown on
-   the extensions page). A different ID means the folder was modified; download it again.
-5. Reports start once the extension is running. Requests made while the browser is still
-   starting may not be reported.
-6. Private and incognito windows are never reported, by design.
+rather than guessed.
 
 ## Routing lookup or traceroute fails
 

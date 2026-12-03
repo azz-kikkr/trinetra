@@ -5,7 +5,6 @@
       "appimage"
     ],
     "resources": {
-      "../../target/release/trinetra-browser-host": "trinetra-browser-host",
       "../../target/release/trinetra-capture": "trinetra-capture",
       "../../target/release/trinetra-ebpf": "trinetra-ebpf"
     },

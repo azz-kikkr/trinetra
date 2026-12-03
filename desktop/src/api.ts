@@ -177,8 +177,6 @@ export const startOfToday = () => {
   d.setHours(0, 0, 0, 0);
   return Math.floor(d.getTime() / 1000);
 };
-export const connectBrowsers = () => invoke<void>("connect_browsers");
-export const browsersConnected = () => invoke<boolean>("browsers_connected");
 export const fetchIcon = (key: string) => invoke<string | null>("app_icon", { key });
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

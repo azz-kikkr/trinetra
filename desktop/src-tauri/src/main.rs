@@ -50,30 +50,19 @@ fn native_messaging_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, St
         .map_err(|e| e.to_string())
 }
 
-/// Lets Firefox, Chrome, Edge and Brave start the companion host (current user only).
-#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
-fn connect_browsers(app: tauri::AppHandle) -> Result<(), String> {
-    let host = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name(if cfg!(windows) { "trinetra-browser-host.exe" } else { "trinetra-browser-host" });
-    // macOS and Linux packages keep helpers in the resource directory
-    let host = if host.is_file() { host } else { app.path().resource_dir().map_err(|e| e.to_string())?.join(host.file_name().unwrap_or_default()) };
-    if !host.is_file() {
-        return Err(format!("The browser helper is missing: {}", host.display()));
+/// The browser companion is retired: remove the native-messaging registrations an earlier
+/// version made for this user (Windows registry keys, Linux/macOS host manifests), so browsers
+/// no longer try to start a helper that isn't shipped any more. Only Trinetra's own entries.
+fn remove_companion_registration(app: &tauri::AppHandle) {
+    let Ok(dir) = native_messaging_dir(app) else { return };
+    // the manifests a registration wrote are the marker: nothing to do on fresh installs
+    if dir.join("firefox.json").is_file() || dir.join("chromium.json").is_file() {
+        let _ = std::thread::Builder::new()
+            .name("companion-cleanup".into())
+            .spawn(move || browser::unregister_hosts(&dir));
     }
-    browser::register_hosts(&native_messaging_dir(&app)?, &host)
 }
 
-#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
-fn disconnect_browsers(app: tauri::AppHandle) -> Result<(), String> {
-    browser::unregister_hosts(&native_messaging_dir(&app)?);
-    Ok(())
-}
-
-#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
-fn browsers_connected(app: tauri::AppHandle) -> bool {
-    native_messaging_dir(&app).is_ok_and(|d| d.join("firefox.json").is_file())
-}
 
 #[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn summary(monitor: tauri::State<'_, Monitor>, since: u64) -> Summary {
@@ -259,6 +248,7 @@ fn main() {
             }
             glance::setup(app)?;
             start_heartbeat(app.handle().clone());
+            remove_companion_registration(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -277,9 +267,6 @@ fn main() {
             summary,
             set_paused,
             delete_history,
-            connect_browsers,
-            disconnect_browsers,
-            browsers_connected,
             diag_report,
             // --- UX workstream (cmd_ux) ---
             cmd_ux::metro_graph,
