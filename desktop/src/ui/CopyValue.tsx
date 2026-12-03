@@ -1,7 +1,8 @@
 // Hover-to-copy (interface OWNER: lead; styling and polish: UX). Use for every copyable value:
 // IPs, MACs, ASNs, prefixes, domains, ports, statistics, timestamps, paths, packet fields.
 // The clipboard changes only on an explicit click or keyboard activation, never on hover.
-import { useState, type ReactNode } from "react";
+// The copy icon's space is always reserved, so revealing it never shifts the layout.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ContextTarget } from "./ContextMenu";
 import type { Target } from "./target";
 
@@ -16,33 +17,73 @@ interface Props {
   label?: string;
 }
 
-export function CopyValue({ value, children, target, label }: Props) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
+/** Writes text to the clipboard; falls back to a hidden textarea where the API is unavailable. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
     try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
     } catch {
-      /* clipboard unavailable: leave the value selectable */
+      return false;
     }
+  }
+}
+
+export function CopyValue({ value, children, target, label }: Props) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async () => {
+    const ok = await copyText(value);
+    setState(ok ? "copied" : "failed");
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setState("idle"), 1400);
   };
+  const what = label ?? "value";
   const body = (
-    <span className="copy-value">
+    <span className="copy-value" data-state={state}>
       <span className="copy-text">{children ?? value}</span>
       <button
         type="button"
         className="copy-button"
-        aria-label={`Copy ${label ?? "value"} ${value}`}
+        aria-label={`Copy ${what} ${value}`}
+        title={state === "copied" ? "Copied" : `Copy ${what}`}
         onClick={(e) => {
           e.stopPropagation();
-          copy();
+          e.preventDefault();
+          void copy();
         }}
+        onMouseDown={(e) => e.stopPropagation()}
       >
-        {copied ? "✓" : "⧉"}
+        {state === "copied" ? (
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <path d="M3 8.5l3 3 7-7" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+            <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
+          </svg>
+        )}
       </button>
+      {state !== "idle" && (
+        <span className="copy-toast" aria-hidden="true">
+          {state === "copied" ? "Copied" : "Can’t copy"}
+        </span>
+      )}
       <span className="copy-status" role="status" aria-live="polite">
-        {copied ? "Copied" : ""}
+        {state === "copied" ? `Copied ${what}` : state === "failed" ? "Copy failed; select the text instead" : ""}
       </span>
     </span>
   );
