@@ -128,13 +128,15 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(|app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
-                    toggle_flyout(app, None);
+                    off_main(app, |app| toggle_flyout(app, None));
                 }
             })
             .build(),
     )?;
     let initial = loaded.hotkey.clone();
     if let Err(e) = apply_hotkey(&handle, &initial) {
+        #[cfg(debug_assertions)]
+        eprintln!("glance: hotkey: {e}");
         lock(&app.state::<Glance>().hotkey).error = Some(e);
     }
 
@@ -271,7 +273,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("Trinetra")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(on_menu)
+        .on_menu_event(|app, event| off_main(app, move |app| on_menu(app, &event)))
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -280,7 +282,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle_flyout(tray.app_handle(), Some(rect));
+                off_main(tray.app_handle(), move |app| toggle_flyout(app, Some(rect)));
             }
         });
     // libappindicator is loaded at run time; a missing library must not take the app down
@@ -295,11 +297,18 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Tray, menu and shortcut handlers run on the event-loop thread, where building a webview
+/// window waits for that same loop (a deadlock on Windows): do the work on a worker thread.
+fn off_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&app));
+}
+
 fn palette() -> &'static graph::Palette {
     if cfg!(target_os = "macos") { &graph::TEMPLATE } else { &graph::COLOUR }
 }
 
-fn on_menu(app: &AppHandle, event: MenuEvent) {
+fn on_menu(app: &AppHandle, event: &MenuEvent) {
     let result = match event.id().as_ref() {
         "open" => open_main(app, None),
         "glance" => {
@@ -322,6 +331,8 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         _ => Ok(()),
     };
     if let Err(e) = result {
+        #[cfg(debug_assertions)]
+        eprintln!("glance: menu: {e}");
         *lock(&app.state::<Glance>().tray_note) = Some(e);
     }
 }
@@ -463,6 +474,8 @@ fn toggle_flyout(app: &AppHandle, anchor: Option<tauri::Rect>) {
         return; // this click is the one that just closed it by taking focus away
     }
     if let Err(e) = open_flyout(app, anchor) {
+        #[cfg(debug_assertions)]
+        eprintln!("glance: flyout: {e}");
         *lock(&g.tray_note) = Some(format!("The Glance flyout could not open: {e}"));
     }
 }
@@ -499,11 +512,16 @@ fn open_flyout(app: &AppHandle, anchor: Option<tauri::Rect>) -> tauri::Result<()
     let win = w.clone();
     w.on_window_event(move |e| match e {
         WindowEvent::Focused(true) => had_focus.store(true, Ordering::Relaxed),
+        // Windows reports a brief blur while focus moves into the webview: close only if the
+        // window is still unfocused a moment later
         WindowEvent::Focused(false) if had_focus.load(Ordering::Relaxed) => {
-            *lock(&handle.state::<Glance>().flyout_closed) = Some(Instant::now());
-            let win = win.clone();
-            let _ = handle.run_on_main_thread(move || {
-                let _ = win.destroy();
+            let (win, handle) = (win.clone(), handle.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                if !win.is_focused().unwrap_or(false) {
+                    *lock(&handle.state::<Glance>().flyout_closed) = Some(Instant::now());
+                    let _ = win.destroy();
+                }
             });
         }
         _ => {}
