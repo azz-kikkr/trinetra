@@ -13,7 +13,7 @@ carry or host their observed destinations.
 Built for curious users, developers and network engineers. No mandatory cloud service. No
 account. No advertising.
 
-> **v0.3.0-rc.1 is a release candidate for live testing.** The latest stable release is
+> **v0.3.0-rc.2 is a release candidate for live testing.** The latest stable release is
 > [v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0). Help test the RC with the
 > [live-testing checklist](docs/TESTING.md).
 
@@ -80,10 +80,10 @@ one personal domain were redacted.
 Full instructions, checksums and uninstalling: [`docs/INSTALL.md`](docs/INSTALL.md).
 
 - **Windows:** install [Npcap](https://npcap.com/#download) (Trinetra can't bundle it), then run
-  `Trinetra_0.3.0-rc.1_x64-setup.exe` (or unzip the portable `…_x64-portable.zip`). It
+  `Trinetra_0.3.0-rc.2_x64-setup.exe` (or unzip the portable `…_x64-portable.zip`). It
   installs for your account only, without administrator rights. The installer is **not code-signed**, so SmartScreen may warn about an unknown
   publisher (*More info → Run anyway*).
-- **Linux:** `sudo apt install ./Trinetra_0.3.0-rc.1_amd64.deb`, then
+- **Linux:** `sudo apt install ./Trinetra_0.3.0-rc.2_amd64.deb`, then
   `sudo usermod -aG trinetra-capture $USER` and sign out and back in. The AppImage runs without
   installing, but capture needs the DEB's helpers.
 - **macOS (experimental):** `…_aarch64.dmg` for Apple Silicon, `…_x64.dmg` for Intel. Drag
