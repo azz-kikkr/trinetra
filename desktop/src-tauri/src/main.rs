@@ -1,6 +1,11 @@
 //! Trinetra desktop shell: the real capture backend exposed over Tauri's in-process IPC.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cmd_atlas;
+mod cmd_lab;
+mod cmd_ux;
+mod glance;
+
 use base64::Engine as _;
 use tauri::Manager as _;
 use trinetra_core::backend::browser::{self, BrowserSnapshot};
@@ -171,6 +176,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 fit_to_work_area(&w);
             }
+            glance::setup(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -191,7 +197,19 @@ fn main() {
             delete_history,
             connect_browsers,
             disconnect_browsers,
-            browsers_connected
+            browsers_connected,
+            // --- UX workstream (cmd_ux) ---
+            cmd_ux::ux_ready,
+            // --- end UX ---
+            // --- Internet intelligence workstream (cmd_atlas) ---
+            cmd_atlas::atlas_ready,
+            // --- end Internet intelligence ---
+            // --- Packet engineering workstream (cmd_lab) ---
+            cmd_lab::lab_ready,
+            // --- end Packet engineering ---
+            // --- Platform workstream (glance) ---
+            glance::glance_ready,
+            // --- end Platform ---
         ])
         .build(tauri::generate_context!())
         .map(|app| {

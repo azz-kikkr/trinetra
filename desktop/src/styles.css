@@ -399,3 +399,31 @@ details.advanced[open] > summary { margin-bottom: 24px; }
   .bar .fill, .dot { forced-color-adjust: none; }
   .app-list, .plain-list, .fields { border: 1px solid CanvasText; }
 }
+
+/* ---------- shared interaction parts (interface: lead; polish: UX) ---------- */
+.copy-value { position: relative; display: inline-flex; align-items: baseline; gap: 4px; }
+.copy-button {
+  visibility: hidden; border: 0; background: none; padding: 0 2px; cursor: pointer;
+  color: var(--text-2); font-size: 12px; line-height: 1;
+}
+.copy-value:hover .copy-button, .copy-value:focus-within .copy-button { visibility: visible; }
+.copy-button:hover { color: var(--glacier); }
+.copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.context-menu {
+  position: fixed; z-index: 50; min-width: 220px; padding: 6px;
+  background: var(--navy-raised); border: 1px solid var(--slate); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.context-menu button {
+  display: block; width: 100%; text-align: left; padding: 6px 10px;
+  background: none; border: 0; border-radius: 6px; cursor: pointer;
+}
+.context-menu button:hover, .context-menu button:focus-visible { background: var(--navy-hover); }
+.search-overlay {
+  position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: flex-start;
+  padding-top: 14vh; background: rgba(10, 14, 22, 0.55);
+}
+.search-overlay input {
+  width: min(560px, 80vw); padding: 12px 16px; font: inherit; font-size: 16px; color: var(--text);
+  background: var(--navy-raised); border: 1px solid var(--slate); border-radius: 12px;
+}

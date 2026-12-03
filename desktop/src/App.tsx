@@ -4,28 +4,26 @@ import About from "./About";
 import AppDetail from "./AppDetail";
 import { AppRow, displayName, totalOf, useStableRanking } from "./apps";
 import mark from "./assets/mark.png";
-import Now, { CaptureNotice } from "./Now";
+import { CaptureNotice } from "./Now";
 import Intel from "./Intel";
 import Welcome from "./Welcome";
 import { History, Networks, ServicePage, Services } from "./Sections";
-
-type Section = "overview" | "apps" | "services" | "networks" | "history" | "about";
-
-/** One page in the navigation stack. */
-interface Frame {
-  section: Section;
-  app?: string;
-  place?: string;
-  connection?: string;
-  service?: string;
-  intel?: string;
-  port?: number | null;
-}
+import { NavContext, type Frame, type Nav, type Section } from "./nav";
+import Metro from "./metro/Metro";
+import River from "./river/River";
+import Atlas from "./atlas/Atlas";
+import Lab from "./lab/Lab";
+import { ContextMenuHost } from "./ui/ContextMenu";
+import { SearchHost } from "./ui/Search";
+import { targetLabel } from "./ui/target";
 
 const SECTIONS: { id: Section; label: string; glyph: string }[] = [
-  { id: "overview", label: "Overview", glyph: "M3 12h3l3-7 4 14 3-7h5" },
+  { id: "metro", label: "Metro", glyph: "M5 6a2 2 0 1 0 0 .1M19 18a2 2 0 1 0 0 .1M5 6h7l4 12h3M12 6v12" },
+  { id: "river", label: "River", glyph: "M3 8c3-3 6 3 9 0s6 3 9 0M3 16c3-3 6 3 9 0s6 3 9 0" },
+  { id: "atlas", label: "Atlas", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" },
+  { id: "lab", label: "Packets", glyph: "M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-10V3" },
   { id: "apps", label: "Apps", glyph: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" },
-  { id: "services", label: "Services", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" },
+  { id: "services", label: "Services", glyph: "M4 6h16M4 12h16M4 18h10" },
   { id: "networks", label: "Networks", glyph: "M5 6a2 2 0 1 0 0 .1M19 6a2 2 0 1 0 0 .1M12 18a2 2 0 1 0 0 .1M6.5 7.5l4.5 9M17.5 7.5l-4.5 9M7 6h10" },
   { id: "history", label: "History", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" },
 ];
@@ -66,7 +64,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<NowSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [icons, setIcons] = useState<Record<string, string>>({});
-  const [stack, setStack] = useState<Frame[]>([{ section: "overview" }]);
+  const [stack, setStack] = useState<Frame[]>([{ section: "metro" }]);
   const [onboarded, setOnboarded] = useState(() => localStorage.getItem("trinetra.onboarded") === "1");
   const requested = useRef(new Set<string>());
   const content = useRef<HTMLElement>(null);
@@ -134,8 +132,20 @@ export default function App() {
   };
   const openApp = (id: string) => push({ app: id });
   const openService = (name: string) => push({ service: name });
+  const nav: Nav = {
+    push: (f) => setStack((s) => [...s, f]),
+    go: (section) => setStack([{ section }]),
+    back,
+    openApp,
+    openService,
+    investigate: (target, atlasTab) => setStack((s) => [...s, { section: "atlas", target, atlasTab }]),
+    filterRiver: (filter) => setStack((s) => [...s, { section: "river", filter }]),
+    inspectPackets: (filter, startCapture) => setStack((s) => [...s, { section: "lab", filter, startCapture }]),
+  };
   const label = (f: Frame) =>
-    f.intel
+    f.target
+      ? targetLabel(f.target)
+      : f.intel
       ? "Network intelligence"
       : f.connection
       ? "Connection"
@@ -155,7 +165,7 @@ export default function App() {
         onDone={() => {
           localStorage.setItem("trinetra.onboarded", "1");
           setOnboarded(true);
-          setStack([{ section: "overview" }]);
+          setStack([{ section: "metro" }]);
         }}
       />
     );
@@ -168,6 +178,12 @@ export default function App() {
         </p>
       </>
     );
+  } else if (top.section === "atlas") {
+    page = <Atlas target={top.target} tab={top.atlasTab} />;
+  } else if (top.section === "river") {
+    page = <River filter={top.filter} />;
+  } else if (top.section === "lab") {
+    page = <Lab filter={top.filter} startCapture={top.startCapture} />;
   } else if (top.intel) {
     page = <Intel address={top.intel} port={top.port ?? null} appName={appName} />;
   } else if (top.app) {
@@ -198,10 +214,11 @@ export default function App() {
   } else if (top.section === "history") {
     page = <History appName={appName} />;
   } else {
-    page = <Now snapshot={snapshot} icons={icons} appName={appName} onOpenApp={openApp} onOpenService={openService} />;
+    page = <Metro snapshot={snapshot} icons={icons} />;
   }
 
   return (
+    <NavContext.Provider value={nav}>
     <div className="shell">
       <nav className="sidebar" aria-label="Sections">
         <div className="brand">
@@ -251,6 +268,9 @@ export default function App() {
           {page}
         </div>
       </main>
+      <ContextMenuHost />
+      <SearchHost />
     </div>
+    </NavContext.Provider>
   );
 }

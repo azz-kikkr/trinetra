@@ -113,6 +113,10 @@ pub fn parse_packets(
                 }
             }
             Ok(packet) => {
+                // Packet Laboratory tap: bounded, never blocks (see backend::packets)
+                if matches!(cs, CaptureSource::Device(_)) {
+                    crate::backend::packets::tap(&packet.header, &packet.data, link_type);
+                }
                 if let Some(parsed) = ParsedPacket::from_bytes(&packet.data, link_type) {
                     #[allow(clippy::useless_conversion)]
                     let secs = i64::from(packet.header.ts.tv_sec);

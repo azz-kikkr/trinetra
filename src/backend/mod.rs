@@ -10,11 +10,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod activity;
+pub mod atlas;
 pub mod browser;
 pub mod evidence;
 pub mod history;
 pub mod intel;
 pub mod names;
+pub mod packets;
 pub mod quic;
 pub mod services;
 
@@ -357,6 +360,8 @@ struct State {
     /// Per-connection bytes held back while the owning process is looked up
     unattributed: HashMap<AddressPortPair, (u64, u64, Instant)>,
     history_error: Option<String>,
+    /// Per-second activity for Packet River and Glance (UX workstream)
+    activity: activity::Activity,
     /// Toggles the engine's capture on and off (each send flips it)
     freeze_tx: Option<tokio::sync::broadcast::Sender<()>>,
     paused: Arc<AtomicBool>,
@@ -382,6 +387,7 @@ impl Monitor {
     /// Start ordinary monitoring on the interface carrying the default route.
     #[must_use]
     pub fn start(data_dir: Option<PathBuf>) -> Self {
+        packets::init(data_dir.clone());
         let (history, history_error) = match data_dir.map(|d| d.join("history.sqlite")) {
             Some(path) => match history::History::open(&path, unix_now()) {
                 Ok(h) => (h, None),
@@ -405,6 +411,7 @@ impl Monitor {
             history,
             unattributed: HashMap::new(),
             history_error,
+            activity: activity::Activity::default(),
             freeze_tx: None,
             paused: Arc::clone(&paused),
             browser: Arc::clone(&browser),
@@ -1171,6 +1178,19 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
             s.history.note_app(&app, &name.name, &v.program.path(), name.windows);
         }
         let key = id.key();
+        s.activity.record(activity::Sample {
+            unix: now,
+            app: app.clone(),
+            service: key.clone(),
+            asn: network.asn.clone(),
+            organisation: network.organisation.clone(),
+            protocol: k.protocol.to_string(),
+            remote: remote.0,
+            remote_port: remote.1,
+            bytes_in,
+            bytes_out,
+            observed: id.confidence == "high",
+        });
         s.history.record(
             now,
             &app,
