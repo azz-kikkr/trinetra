@@ -48,6 +48,9 @@ struct Hotkey {
     error: Option<String>,
 }
 
+// Cloned out of its lock before use: menu calls wait for the main thread, so no Glance lock
+// may be held across them (that deadlocked the main thread).
+#[derive(Clone)]
 struct MenuHandles {
     pause: MenuItem<Wry>,
     hud: CheckMenuItem<Wry>,
@@ -395,7 +398,8 @@ fn tray_loop(app: &AppHandle) {
             tooltip = text;
         }
         if paused_label != Some(snap.paused) {
-            if let Some(m) = lock(&g.menu).as_ref() {
+            let menu = lock(&g.menu).clone();
+            if let Some(m) = menu {
                 let _ = m.pause.set_text(if snap.paused { "Resume monitoring" } else { "Pause monitoring" });
             }
             paused_label = Some(snap.paused);
@@ -602,7 +606,8 @@ fn set_hud(app: &AppHandle, visible: bool) -> Result<(), String> {
 fn sync_checks(app: &AppHandle) {
     let g = app.state::<Glance>();
     let s = lock(&g.settings).clone();
-    if let Some(m) = lock(&g.menu).as_ref() {
+    let menu = lock(&g.menu).clone();
+    if let Some(m) = menu {
         let _ = m.hud.set_checked(s.hud.open);
         let _ = m.widget.set_checked(s.widget.open);
     }
@@ -689,9 +694,10 @@ fn quit(app: &AppHandle) {
 fn apply_hotkey(app: &AppHandle, accelerator: &str) -> Result<(), String> {
     let next = settings::validate_hotkey(accelerator)?;
     let g = app.state::<Glance>();
-    let mut hk = lock(&g.hotkey);
+    // register outside the lock: the plugin may wait for the main thread
+    let old = lock(&g.hotkey).active.take();
     let gs = app.global_shortcut();
-    if let Some(old) = hk.active.take() {
+    if let Some(old) = old {
         let _ = gs.unregister(old);
     }
     if let Some(shortcut) = next {
@@ -700,12 +706,12 @@ fn apply_hotkey(app: &AppHandle, accelerator: &str) -> Result<(), String> {
                 "\"{}\" could not be registered; another application may already use it ({e}).",
                 accelerator.trim()
             );
-            hk.error = Some(msg.clone());
+            lock(&g.hotkey).error = Some(msg.clone());
             return Err(msg);
         }
-        hk.active = Some(shortcut);
+        lock(&g.hotkey).active = Some(shortcut);
     }
-    hk.error = None;
+    lock(&g.hotkey).error = None;
     Ok(())
 }
 
