@@ -225,6 +225,9 @@ jobs:
           cargo build --release -p trinetra-browser-host
           cargo test --release -p sniffnet --lib browser_host_live -- --ignored
           stat -c '%a %n' "$XDG_RUNTIME_DIR/trinetra" 2>/dev/null || stat -c '%a %n' "$HOME/.local/share/trinetra"
+      - name: Live end-to-end (ordinary user in the group)
+        timeout-minutes: 10
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture"
       - name: Real browsers with the companion (temporary profiles, virtual display)
         timeout-minutes: 15
         run: |
@@ -233,7 +236,9 @@ jobs:
           ext="$PWD/browser/dist"
           # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
           later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
-          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
+          # diagnostics: memory every 5 s in this step's log (a previous run's runner was shut down mid-test)
+          free -m; (vmstat -S M 5 &)
+          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" timeout -k 10 300 xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
           firefox --version
           npm install -g web-ext@8 >/dev/null 2>&1 && web-ext --version
           run firefox "web-ext run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
@@ -252,8 +257,6 @@ jobs:
             profile=$(mktemp -d)
             TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND="${b%%:*}" TRINETRA_BROWSER_CMD="node browser/test/cdp-launch.mjs $(command -v ${b#*:}) $PWD/browser/dist/chromium https://example.com $profile" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
           done
-      - name: Live end-to-end (ordinary user in the group)
-        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture"
       - name: Packet Laboratory header mode (live, ordinary user in the group)
         timeout-minutes: 5
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture"
