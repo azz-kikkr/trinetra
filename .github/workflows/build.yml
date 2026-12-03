@@ -226,6 +226,7 @@ jobs:
           cargo test --release -p sniffnet --lib browser_host_live -- --ignored
           stat -c '%a %n' "$XDG_RUNTIME_DIR/trinetra" 2>/dev/null || stat -c '%a %n' "$HOME/.local/share/trinetra"
       - name: Real browsers with the companion (temporary profiles, virtual display)
+        timeout-minutes: 15
         run: |
           sudo apt-get install -y xvfb >/dev/null
           sh browser/build.sh
@@ -244,6 +245,7 @@ jobs:
           profile=$(mktemp -d)
           run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
       - name: Branded Google Chrome and Microsoft Edge (extension loaded over DevTools)
+        timeout-minutes: 15
         run: |
           google-chrome --version; microsoft-edge --version
           for b in chrome:google-chrome edge:microsoft-edge; do
@@ -299,6 +301,7 @@ jobs:
       - name: Field validation (TCP, UDP, throughput, loopback, history)
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
       - name: Real browsers with the companion (temporary profiles)
+        timeout-minutes: 15
         run: |
           sh browser/build.sh
           ext="$PWD/browser/dist"
