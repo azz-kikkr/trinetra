@@ -85,6 +85,27 @@ missing library. Running the app under `sudo` is not supported and isn't needed.
 desktop session hasn't been widely tested yet, so please report what you see, including your
 desktop environment and whether it's Wayland or X11.
 
+## No tray icon, or closing the window quits (Glance)
+
+- **Linux:** the tray needs a StatusNotifier/AppIndicator host. KDE, Xfce, Cinnamon, MATE and
+  Ubuntu's GNOME have one; stock GNOME needs the *AppIndicator and KStatusNotifierItem Support*
+  extension. Without a tray, closing the window quits, as in earlier versions.
+- **Windows 11:** new tray icons go into the overflow area (^). Drag Trinetra's icon onto the
+  taskbar to keep it visible.
+- **The hotkey does nothing:** another app may already use it. Trinetra reports this in its
+  Glance settings; choose another shortcut. On Wayland, global hotkeys may not work.
+- The HUD and widget can't appear over exclusive-fullscreen games. Use borderless-windowed mode.
+
+## Packet Laboratory shows no packets
+
+- Nothing is kept per packet in *Everyday* mode. Switch to *Header investigation* or start a
+  *Full packet capture*. Packets from before that can't be shown.
+- A capture filter that matches nothing hides everything. Clear it.
+- If the status bar shows drops, the capture buffer or Trinetra's queue was full during a burst.
+  The counts are shown; nothing is invented to fill the gap.
+- Full capture stops by itself at its duration limit, or when free disk space falls below the
+  limit. The status bar says why.
+
 ## Resetting history
 
 *History → Delete all history* removes saved totals. Or close Trinetra and delete the data

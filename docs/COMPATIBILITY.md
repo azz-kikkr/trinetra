@@ -47,6 +47,32 @@ Validation sources:
 | Packages | NSIS installer (per user) validated: the CI-built installer upgraded v0.1.0 in place on the founder's laptop, keeping history | DEB validated: installed on a clean CI VM, which checked the group, 0750 ownership and capabilities, and launched the installed app. AppImage built, not validated; capture needs the DEB's helpers | DMG / .app built; app launched on the CI VM; **not signed or notarized** |
 | Interface | Validated | Rendered by the installed DEB on a virtual display (CI VM); not tested on a real desktop session | Rendered on the CI VM's desktop session |
 
+## v0.3 surfaces
+
+The interface is the same web UI on every platform; the data comes from the same backend.
+**Validated (Windows)** = exercised in the installed RC on the founder's Windows 11 laptop with
+real traffic. Linux and macOS: built and launched by CI only (the CI live jobs cover capture,
+attribution and history, not these pages), so they are **not validated** there yet.
+
+| Surface | Windows | Linux | macOS |
+|---|---|---|---|
+| Network Metro (home) | Validated: apps → services → networks, observed / inferred / unknown, overflow groups, click-through | Not validated | Not validated |
+| Packet River | Validated: per-app lanes, 10 s–24 h, longer ranges from 5-minute history (stated), filters, interval details | Not validated | Not validated |
+| Internet Atlas, offline (map, countries, ASNs, prefixes) | Validated | Not validated | Not validated |
+| Atlas, on request: RDAP, WHOIS, DNS, RIPEstat routing, routing history, AS neighbours, traceroute | Validated: RDAP (1.1.1.1 → APNIC, abuse contact), RIPEstat routing and RPKI; WHOIS, DNS, neighbours by the live test; routing history can time out (15 s) for large networks | Platform-independent code, not validated | Platform-independent code, not validated |
+| Packet Laboratory, header investigation | Validated: 460 packets decoded, 0 dropped; DNS, TLS, QUIC, TCP flags and options; payload discarded (unit-tested) | Not validated: packets arrive through the capture helper, as for monitoring | Not validated |
+| Full capture, rotation, limits | Validated: 1 MiB segments rotated inside a 3 MiB ring during a 10 MB download; saving beyond the saved-captures limit refused with a reason; files read by TShark 4.6 | Not validated | Not validated |
+| Wireshark / TShark integration | Validated: TShark detected and used (dissection, conversations) | Not validated | Not validated |
+| IPv6 | Not validated: no IPv6 route on the test network (unit tests cover IPv6 decoding) | Not validated | Not validated |
+| Loopback traffic | Not captured on any platform (default-route interface only) | Same | Same |
+
+Measured overhead on the founder's laptop (16 cores, installed RC, 60 s each): backend about
+1.3 s of CPU per minute and 44 MiB; whole app with Metro open 21% of one core, River 23%,
+Packets 28% (each mostly the web view), closed to the tray with the HUD 2.8%. Capture queue
+drops: 0 during the tests. With whole-frame capture (snapshot length 65535, needed for packet
+evidence) a 10 MB download showed frames above the MTU: Windows receive offload coalesces
+segments before capture.
+
 ## Trinetra Glance
 
 Tray / menu-bar graph, flyout, pinned widget, HUD, global hotkey and close-to-tray. All use
@@ -55,13 +81,13 @@ API). Nothing is injected into Explorer, games or other processes, and no graphi
 
 | Capability | Windows 10/11 | Linux | macOS |
 |---|---|---|---|
-| Tray / menu-bar icon with live mini graph | Implemented, not validated | Implemented, not validated: needs a StatusNotifier/AppIndicator host (KDE, Xfce, Cinnamon, MATE, Ubuntu's GNOME; stock GNOME only with the AppIndicator extension) | Implemented, not validated: menu-bar extra, template image (follows light/dark menu bar) |
+| Tray / menu-bar icon with live mini graph | Implemented; the icon is created, but its rendering wasn't visually checked (Windows 11 places new icons in the overflow area) | Implemented, not validated: needs a StatusNotifier/AppIndicator host (KDE, Xfce, Cinnamon, MATE, Ubuntu's GNOME; stock GNOME only with the AppIndicator extension) | Implemented, not validated: menu-bar extra, template image (follows light/dark menu bar) |
 | Tooltip with download/upload rates | Implemented, not validated | Unavailable: AppIndicator has no tooltips (rates are in the flyout) | Implemented, not validated |
-| Flyout on tray click | Implemented, not validated: opens above/beside the icon | Limited: AppIndicator reports no clicks; a click opens the menu, *Show Glance* opens the flyout | Implemented, not validated: opens below the icon |
-| Pinned widget (always on top, draggable, remembered position) | Implemented, not validated | Implemented, not validated: always-on-top and position depend on the window manager (Wayland compositors may ignore both) | Implemented, not validated |
-| HUD (always on top, draggable, remembered position) | Implemented, not validated: covered by exclusive-fullscreen games (borderless-windowed games show it) | Implemented, not validated: as the widget | Implemented, not validated: not shown over other apps' native fullscreen spaces |
-| Global hotkey (default Ctrl+Alt+Shift+T, configurable) | Implemented, not validated | Limited, not validated: uses X11 key grabs; in Wayland sessions it may work only while an XWayland window has focus, or not at all | Implemented, not validated: Cmd+Option+Shift+T |
-| Close to tray (no renderer kept while closed) | Implemented, not validated | Implemented, not validated: only when a tray host is detected; otherwise closing quits | Implemented, not validated; clicking the Dock icon reopens the window |
+| Flyout on tray click | Opened and dismissed with the hotkey and Esc on the founder's laptop; tray click not exercised | Limited: AppIndicator reports no clicks; a click opens the menu, *Show Glance* opens the flyout | Implemented, not validated: opens below the icon |
+| Pinned widget (always on top, draggable, remembered position) | Validated on the founder's laptop: live rates, 60 s graph, today's totals; position remembered | Implemented, not validated: always-on-top and position depend on the window manager (Wayland compositors may ignore both) | Implemented, not validated |
+| HUD (always on top, draggable, remembered position) | Validated on the founder's laptop (restored at start-up); covered by exclusive-fullscreen games (borderless-windowed games show it) | Implemented, not validated: as the widget | Implemented, not validated: not shown over other apps' native fullscreen spaces |
+| Global hotkey (default Ctrl+Alt+Shift+T, configurable) | Validated on the founder's laptop: toggles the flyout | Limited, not validated: uses X11 key grabs; in Wayland sessions it may work only while an XWayland window has focus, or not at all | Implemented, not validated: Cmd+Option+Shift+T |
+| Close to tray (no renderer kept while closed) | Validated on the founder's laptop: the main web view is destroyed, monitoring continues (2.8% of one core, HUD open), reopening lands on the requested section | Implemented, not validated: only when a tray host is detected; otherwise closing quits | Implemented, not validated; clicking the Dock icon reopens the window |
 
 Notes:
 - Closing the main window destroys its web view; capture, history and the tray graph continue in

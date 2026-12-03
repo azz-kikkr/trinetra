@@ -7,7 +7,9 @@ no advertising, and it sends nothing about your traffic to the project or to any
 
 - **Packet headers and handshakes** on the network adapter that carries your default route:
   addresses, ports, byte counts, and the server names visible in DNS answers and in TLS and QUIC
-  handshakes. Packet payloads (page content, messages, files) are not stored or analysed.
+  handshakes. Packet payloads (page content, messages, files) are not stored or analysed, except
+  in a **full packet capture** that you start yourself (with a privacy warning each time). Those
+  files stay in the app's data folder until you delete them. See [CAPTURE.md](CAPTURE.md).
 - **Which app owns each connection**, from your operating system's list of open connections and,
   where available, kernel events (Windows ETW as administrator; Linux eBPF).
 - **The browser companion (optional)**: for each tab, the host names the browser loaded and the
@@ -33,8 +35,14 @@ Only when you click for it:
 
 | Action | Sent to | What is sent |
 |---|---|---|
-| *Look up routing on RIPEstat* | RIPE NCC (`stat.ripe.net`) | The selected address |
-| *Measure latency and path* | The selected address and routers on the way | TCP handshakes and traceroute probes |
+| Atlas *Look up on RIPEstat*, routing history, neighbours | RIPE NCC (`stat.ripe.net`) | The selected address, prefix or ASN |
+| Atlas *Look up RDAP* | The authoritative registry's RDAP server (found offline from IANA bootstrap data) | The selected address, prefix, ASN or domain |
+| Atlas *Look up WHOIS* | `whois.iana.org`, then at most three servers it refers to (plain text, port 43) | The same |
+| Atlas DNS lookups | Your system's configured DNS resolvers | The domain, or the address for a reverse lookup |
+| Atlas *Traceroute* / *Measure latency and path* | The selected address and routers on the way | TCP handshakes and traceroute probes |
+| Atlas *Download City Lite* | DB-IP (`download.db-ip.com`) | An ordinary file download |
+
+Private, loopback, link-local and other special addresses are never sent to these services.
 
 Trinetra does not resolve host names over the network; it only reads DNS answers your computer
 already received. IP-to-ASN and country information comes from the bundled offline DB-IP Lite
