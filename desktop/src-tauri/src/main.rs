@@ -223,7 +223,23 @@ fn main() {
             cmd_atlas::atlas_city_remove,
             // --- end Internet intelligence ---
             // --- Packet engineering workstream (cmd_lab) ---
-            cmd_lab::lab_ready,
+            cmd_lab::lab_status,
+            cmd_lab::lab_set_mode,
+            cmd_lab::lab_set_capture_filter,
+            cmd_lab::lab_check_filter,
+            cmd_lab::lab_packets,
+            cmd_lab::lab_packet,
+            cmd_lab::lab_flows,
+            cmd_lab::lab_flow,
+            cmd_lab::lab_clear,
+            cmd_lab::lab_segments,
+            cmd_lab::lab_save_recent,
+            cmd_lab::lab_delete_history,
+            cmd_lab::lab_export,
+            cmd_lab::lab_tools,
+            cmd_lab::lab_tshark_dissect,
+            cmd_lab::lab_tshark_conversations,
+            cmd_lab::lab_open_wireshark,
             // --- end Packet engineering ---
             // --- Platform workstream (glance) ---
             glance::glance_settings,

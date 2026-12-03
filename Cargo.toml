@@ -93,6 +93,8 @@ pelite = "0.10.0"
 # Internet Atlas (DNS via the system resolver; DB-IP City Lite download is gzip)
 hickory-resolver = "0.26.4"
 flate2 = "1.1.11"
+# Packet Laboratory: free-space check for rolling captures (all platforms)
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
 gag = "1.0.0"

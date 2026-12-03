@@ -176,16 +176,16 @@ impl CaptureType {
         }
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] // the path only selects the Linux helper fallback
     fn from_device(device: &MyDevice, pcap_out_path: Option<&String>) -> Result<Self, String> {
         let inactive = Capture::from_device(device.to_pcap_device()).map_err(|e| e.to_string())?;
         let cap = inactive
             .promisc(false)
-            .buffer_size(2_000_000) // 2MB buffer -> 10k packets of 200 bytes
-            .snaplen(if pcap_out_path.is_some() {
-                i32::from(u16::MAX)
-            } else {
-                200 // limit stored packets slice dimension (to keep more in the buffer)
-            })
+            // whole frames: the Packet Laboratory needs complete headers (DNS answers, TLS and
+            // QUIC handshakes) and full capture needs whole packets; header mode still discards
+            // payload before storage. Same snapshot length as the Linux capture helper.
+            .buffer_size(8_000_000)
+            .snaplen(i32::from(u16::MAX))
             .immediate_mode(false)
             .timeout(150) // ensure UI is updated even if no packets are captured
             .open();
