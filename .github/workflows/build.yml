@@ -254,6 +254,9 @@ jobs:
           done
       - name: Live end-to-end (ordinary user in the group)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture"
+      - name: Packet Laboratory header mode (live, ordinary user in the group)
+        timeout-minutes: 5
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture"
       - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture"
       - name: Degradation without group membership (capture fails with guidance)
@@ -298,6 +301,9 @@ jobs:
         run: |
           ls -l /dev/bpf0 /dev/bpf1
           sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture
+      - name: Packet Laboratory header mode (live, ordinary user in access_bpf)
+        timeout-minutes: 5
+        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture
       - name: Field validation (TCP, UDP, throughput, loopback, history)
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
       - name: Real browsers with the companion (temporary profiles)
