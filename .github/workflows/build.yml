@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [dev/v0.2, main]
+    branches: [dev/v0.2, dev/v0.3, main]
   pull_request:
   workflow_dispatch:
 
@@ -20,13 +20,27 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: Windows
           - os: ubuntu-24.04
+            name: Linux
           - os: macos-latest   # Apple Silicon
+            name: macOS-arm64
+          - os: macos-latest   # Intel x86_64, cross-compiled on the Apple Silicon runner
+            name: macOS-x64
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # empty for native builds; target/<triple>/release for the cross-compiled Intel Mac build
+      OUT: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -34,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev
+          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev libx11-dev
       - name: Npcap SDK (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -43,29 +57,52 @@ jobs:
           Expand-Archive npcap-sdk.zip -DestinationPath npcap-sdk
           "LIB=$env:LIB;$pwd\npcap-sdk\Lib\x64" | Out-File -Append $env:GITHUB_ENV
       # Windows runners can't install the Npcap runtime (no silent install in the free edition),
-      # so tests are compiled there and run on a real Windows machine
+      # so tests are compiled there and run on a real Windows machine. The Intel Mac build is
+      # cross-compiled, so its tests are compiled only.
       - name: Engine and backend tests
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !matrix.target
         run: cargo test -p sniffnet --lib
       - name: Engine and backend tests (compile only)
-        if: runner.os == 'Windows'
-        run: cargo test -p sniffnet --lib --no-run
+        if: runner.os == 'Windows' || matrix.target
+        run: cargo test -p sniffnet --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Lints
+        if: ${{ !matrix.target }}
         run: cargo clippy -p sniffnet -p trinetra-browser-host -p trinetra-capture -- -D warnings
       - name: Browser host
-        run: cargo build --release -p trinetra-browser-host
+        run: cargo build --release -p trinetra-browser-host ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Browser host where the bundle expects it (Intel Mac)
+        if: matrix.target
+        run: mkdir -p target/release && cp "$OUT/trinetra-browser-host" target/release/
       - name: Capture and eBPF helpers (Linux)
         if: runner.os == 'Linux'
         run: |
           cargo test -p trinetra-ebpf
           cargo build --release -p trinetra-capture -p trinetra-ebpf
+      - name: Glance unit tests (desktop shell)
+        if: ${{ !matrix.target }}
+        shell: bash
+        run: |
+          mkdir -p desktop/dist   # the frontend is built by the next step; the tests don't use it
+          cargo test -p trinetra glance
       - name: Desktop app and packages
         working-directory: desktop
         run: |
           npm ci
-          npx tauri build
+          npx tauri build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Portable build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./desktop/src-tauri/tauri.conf.json').version"
+          $dir = "portable/Trinetra-$version-portable"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/trinetra.exe, target/release/trinetra-browser-host.exe $dir
+          Copy-Item packaging/windows/README-portable.txt "$dir/README.txt"
+          Compress-Archive -Path $dir -DestinationPath "target/release/bundle/Trinetra_${version}_x64-portable.zip" -Force
+          Get-ChildItem target/release/bundle/*.zip
       - name: Launch the app and take a screenshot (Linux, macOS)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !matrix.target
+        timeout-minutes: 5
         shell: bash
         run: |
           app=target/release/trinetra
@@ -88,19 +125,69 @@ jobs:
           ls -l screenshot-*.png || true
       - uses: actions/upload-artifact@v4
         with:
-          name: trinetra-${{ runner.os }}
+          name: trinetra-${{ matrix.name }}
           retention-days: 7
           path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/dmg/*.dmg
+            ${{ env.OUT }}/bundle/nsis/*.exe
+            ${{ env.OUT }}/bundle/*.zip
+            ${{ env.OUT }}/bundle/deb/*.deb
+            ${{ env.OUT }}/bundle/appimage/*.AppImage
+            ${{ env.OUT }}/bundle/dmg/*.dmg
             screenshot-*.png
+
+  # Browser companion packages: one zip per browser family, top folder chromium/ or firefox/
+  companion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and zip
+        run: |
+          version=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          sh browser/build.sh
+          mkdir -p companion
+          cd browser/dist
+          for b in chromium firefox; do
+            node -e "JSON.parse(require('fs').readFileSync('$b/manifest.json','utf8'))"
+            zip -r -X "../../companion/trinetra-companion-$version-$b.zip" "$b"
+          done
+          cd ../.. && unzip -l companion/*chromium.zip && unzip -l companion/*firefox.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trinetra-companion
+          retention-days: 7
+          path: companion/*.zip
+
+  # One checksum file over every release artifact of this run
+  checksums:
+    needs: [build, companion]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: trinetra-*
+          path: artifacts
+          merge-multiple: true
+      - name: SHA256SUMS.txt
+        run: |
+          mkdir release
+          find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} release/ \;
+          cd release
+          ls -l
+          test -n "$(ls)"
+          sha256sum * | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          retention-days: 7
+          path: release/
 
   # Real-kernel functional check on a Linux VM: helpers installed exactly as the DEB does
   # (group-restricted, file capabilities), the test runs as an ordinary user in that group.
   linux-live:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -189,6 +276,7 @@ jobs:
   # script, test run as the ordinary user in access_bpf. Not a substitute for interactive testing.
   macos-live:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -233,6 +321,7 @@ jobs:
   linux-package:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -241,6 +330,7 @@ jobs:
         run: |
           sudo apt-get update >/dev/null
           sudo apt-get install -y ./target/release/bundle/deb/Trinetra_*_amd64.deb
+          dpkg -s trinetra | grep -i depends
           dpkg -L trinetra | grep -E "bin/|lib/Trinetra" 
           getent group trinetra-capture
           ls -l /usr/lib/Trinetra/

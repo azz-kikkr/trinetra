@@ -1,4 +1,9 @@
-# Platform compatibility (v0.2.0)
+# Platform compatibility (v0.3.0-rc.1)
+
+> v0.3.0-rc.1 is a release candidate. The capture, attribution and browser rows below were
+> validated on v0.2.0 and are carried over until the consolidated v0.3 validation; new v0.3
+> features are listed under [Trinetra Glance](#trinetra-glance) and are **not validated** until
+> stated otherwise.
 
 **Release status:** Windows **stable** · Linux **beta** · macOS **experimental**. Browser
 companion: Firefox, Chrome, Edge, Brave and Chromium, installed manually (not in stores yet);
@@ -23,7 +28,7 @@ Validation sources:
 - **macOS**: macOS 15 Apple Silicon GitHub-hosted VM, real network, run as an ordinary user. No
   interactive testing on a real Mac yet.
 
-| Capability | Windows 10/11 x64 | Linux (Ubuntu 24.04 x64) | macOS 12+ (Apple Silicon) |
+| Capability | Windows 10/11 x64 | Linux (Ubuntu 24.04 x64) | macOS 12+ (Apple Silicon; Intel x86_64 builds not validated) |
 |---|---|---|---|
 | Live traffic per app | Validated | Validated (real machine, CI VM) | Validated (CI VM) |
 | Interface monitoring | Validated: default-route interface only | Validated (CI VM): default-route interface only | Validated (CI VM): default-route interface only |
@@ -38,8 +43,37 @@ Validation sources:
 | Historical usage | Validated | Validated (real machine, CI VM): written and read back | Validated (CI VM): written and read back |
 | IPv4 and IPv6 | Validated | IPv4 validated; IPv6 not validated (no IPv6 route on either test machine) | IPv4 validated (CI VM); IPv6 not available on the runner |
 | Capture privileges | Npcap, installed by the user; the app runs as a normal user | `trinetra-capture` helper holds only `CAP_NET_RAW`; `trinetra-ebpf` only `CAP_BPF` and `CAP_PERFMON`. Both are limited to members of the `trinetra-capture` group; the app holds none | Read access to `/dev/bpf*` for the `access_bpf` group (ChmodBPF pattern), set up once with `capture-access.sh` |
+| Packages (v0.3) | NSIS installer and a **portable zip** (`trinetra.exe`, `trinetra-browser-host.exe`, README) built by CI; portable not validated | DEB and AppImage as in v0.2, plus the tray library dependency | DMG for Apple Silicon and for Intel x86_64 (cross-compiled on the Apple Silicon runner); Intel build not launched anywhere yet |
 | Packages | NSIS installer (per user) validated: the CI-built installer upgraded v0.1.0 in place on the founder's laptop, keeping history | DEB validated: installed on a clean CI VM, which checked the group, 0750 ownership and capabilities, and launched the installed app. AppImage built, not validated; capture needs the DEB's helpers | DMG / .app built; app launched on the CI VM; **not signed or notarized** |
 | Interface | Validated | Rendered by the installed DEB on a virtual display (CI VM); not tested on a real desktop session | Rendered on the CI VM's desktop session |
+
+## Trinetra Glance
+
+Tray / menu-bar graph, flyout, pinned widget, HUD, global hotkey and close-to-tray. All use
+standard window mechanisms only (frameless, always-on-top, skip-taskbar windows; the OS tray
+API). Nothing is injected into Explorer, games or other processes, and no graphics API is hooked.
+
+| Capability | Windows 10/11 | Linux | macOS |
+|---|---|---|---|
+| Tray / menu-bar icon with live mini graph | Implemented, not validated | Implemented, not validated: needs a StatusNotifier/AppIndicator host (KDE, Xfce, Cinnamon, MATE, Ubuntu's GNOME; stock GNOME only with the AppIndicator extension) | Implemented, not validated: menu-bar extra, template image (follows light/dark menu bar) |
+| Tooltip with download/upload rates | Implemented, not validated | Unavailable: AppIndicator has no tooltips (rates are in the flyout) | Implemented, not validated |
+| Flyout on tray click | Implemented, not validated: opens above/beside the icon | Limited: AppIndicator reports no clicks; a click opens the menu, *Show Glance* opens the flyout | Implemented, not validated: opens below the icon |
+| Pinned widget (always on top, draggable, remembered position) | Implemented, not validated | Implemented, not validated: always-on-top and position depend on the window manager (Wayland compositors may ignore both) | Implemented, not validated |
+| HUD (always on top, draggable, remembered position) | Implemented, not validated: covered by exclusive-fullscreen games (borderless-windowed games show it) | Implemented, not validated: as the widget | Implemented, not validated: not shown over other apps' native fullscreen spaces |
+| Global hotkey (default Ctrl+Alt+Shift+T, configurable) | Implemented, not validated | Limited, not validated: uses X11 key grabs; in Wayland sessions it may work only while an XWayland window has focus, or not at all | Implemented, not validated: Cmd+Option+Shift+T |
+| Close to tray (no renderer kept while closed) | Implemented, not validated | Implemented, not validated: only when a tray host is detected; otherwise closing quits | Implemented, not validated; clicking the Dock icon reopens the window |
+
+Notes:
+- Closing the main window destroys its web view; capture, history and the tray graph continue in
+  the backend. The first time, a short message says Trinetra keeps monitoring in the tray.
+  *Quit Trinetra* (tray menu or flyout) exits and stops the capture helpers.
+- The tray graph shows the last ~28 seconds, newest on the right, scaled to the visible peak
+  (minimum scale 4 KB/s). Columns without a measurement stay blank; paused monitoring shows a
+  pause sign and an unavailable capture a dotted line, never a flat zero graph.
+- The hotkey and window positions are stored in `glance.json` in the app's local data folder. A
+  shortcut another application already holds is reported in the settings, not silently ignored.
+- On Linux the tray icon image is written to a private temporary folder (one file at a time,
+  replaced on change), because AppIndicator loads icons from files.
 
 ## Platform notes
 
@@ -70,6 +104,9 @@ Validation sources:
 - Process attribution uses the socket list for the user's own processes. Exact kernel
   attribution would need a Network Extension, which needs Apple entitlements and a separately
   approved system extension. It is not implemented.
+- Two DMGs: `aarch64` (Apple Silicon) and `x64` (Intel, macOS 12+). Download the one matching
+  *About This Mac → Chip/Processor*. The Intel build is cross-compiled and has not been launched
+  on an Intel Mac.
 - The app is not signed or notarized: Gatekeeper blocks the first launch until it is allowed in
   *System Settings → Privacy & Security*. Signing and notarization need an Apple Developer
   Program membership (USD 99/year).

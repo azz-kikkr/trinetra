@@ -208,12 +208,19 @@ fn main() {
             cmd_lab::lab_ready,
             // --- end Packet engineering ---
             // --- Platform workstream (glance) ---
-            glance::glance_ready,
+            glance::glance_settings,
+            glance::glance_set_hotkey,
+            glance::glance_open_main,
+            glance::glance_set_widget,
+            glance::glance_set_hud,
+            glance::glance_quit,
+            glance::glance_dismiss,
             // --- end Platform ---
         ])
         .build(tauri::generate_context!())
         .map(|app| {
-            app.run(|_, event| {
+            app.run(|handle, event| {
+                glance::on_run_event(handle, &event);
                 if let tauri::RunEvent::Exit = event {
                     trinetra_core::backend::shutdown();
                 }
