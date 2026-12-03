@@ -87,9 +87,12 @@ mod tests {
         // a window near the top (macOS menu bar, top panels) keeps its top edge
         let top = Area { x: 1500, y: 8, width: 300, height: 500 };
         assert_eq!(refit(top, 320, WORK, 8), (1500, 8));
-        // growing never leaves the work area
+        // growing keeps the bottom edge (1000) and pulls a window that overhangs back inside
         let low = Area { x: 1800, y: 900, width: 300, height: 100 };
-        assert_eq!(refit(low, 600, WORK, 8), (1620, 1040 - 600 - 8));
+        assert_eq!(refit(low, 600, WORK, 8), (1620, 400));
+        // too tall for the space below the top margin: clamped inside the work area
+        let tall = Area { x: 100, y: 900, width: 300, height: 100 };
+        assert_eq!(refit(tall, 1000, WORK, 8), (100, 8));
     }
 
     const WORK: Area = Area { x: 0, y: 0, width: 1920, height: 1040 }; // taskbar 40 px at the bottom

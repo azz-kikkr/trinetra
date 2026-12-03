@@ -10,14 +10,13 @@ interface Internals {
 
 export function installDiagnostics() {
   const internals = (window as unknown as { __TAURI_INTERNALS__?: Internals }).__TAURI_INTERNALS__;
-  if (!internals || (internals as { diagInstalled?: boolean } & Internals).diagInstalled) return;
+  if (!internals) return;
   const original = internals.invoke.bind(internals);
-  (internals as { diagInstalled?: boolean }).diagInstalled = true;
   const report = (what: string) => void original("diag_report", { what }).catch(() => {});
 
   let nextId = 0;
   const pending = new Map<number, { cmd: string; since: number; reported: boolean }>();
-  internals.invoke = (cmd, args, options) => {
+  const tracked: Invoke = (cmd, args, options) => {
     const id = nextId++;
     pending.set(id, { cmd, since: performance.now(), reported: false });
     const done = () => {
@@ -36,6 +35,13 @@ export function installDiagnostics() {
       },
     );
   };
+  // Diagnostics must never break the page: where the IPC object is read-only (some windows),
+  // IPC calls are not tracked and only event-loop stalls are reported.
+  try {
+    if (Object.getOwnPropertyDescriptor(internals, "invoke")?.writable !== false) internals.invoke = tracked;
+  } catch {
+    /* read-only: not tracked */
+  }
 
   let last = performance.now();
   setInterval(() => {

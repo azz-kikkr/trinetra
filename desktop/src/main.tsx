@@ -6,7 +6,11 @@ import Hud from "./glance/Hud";
 import "./styles.css";
 import { installDiagnostics } from "./diag";
 
-installDiagnostics();
+try {
+  installDiagnostics();
+} catch {
+  /* diagnostics are optional */
+}
 
 // One bundle, several windows: the Glance flyout (and pinned widget) and HUD windows load
 // index.html#/flyout[?pinned=1] and index.html#/hud.

@@ -52,9 +52,11 @@ function useIcons(apps: GlanceApp[]) {
       const k = a.iconKey;
       if (!k || asked.current.has(k) || asked.current.size > 64) continue;
       asked.current.add(k);
+      // the backend extracts icons in the background: ask again later if it hasn't yet
+      const retry = () => setTimeout(() => asked.current.delete(k), 3000);
       fetchIcon(k)
-        .then((url) => url && setIcons((m) => ({ ...m, [k]: url })))
-        .catch(() => {});
+        .then((url) => (url ? setIcons((m) => ({ ...m, [k]: url })) : retry()))
+        .catch(retry);
     }
   }, [apps]);
   return icons;
