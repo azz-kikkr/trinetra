@@ -1,5 +1,8 @@
 // Shared bits for the Atlas pages.
 import { useState, type ReactNode } from "react";
+import { fetchNow } from "../api";
+import { displayName } from "../apps";
+import { usePoll } from "../Sections";
 import { CopyValue } from "../ui/CopyValue";
 import { parseTarget, type Target } from "../ui/target";
 
@@ -107,4 +110,15 @@ export function External<T>({
       )}
     </section>
   );
+}
+
+/** Display names for app ids (as the rest of the app shows them), refreshed with the live snapshot. */
+export function useAppName(): (id: string) => string {
+  const now = usePoll(fetchNow, [], 5000);
+  return (id: string) => {
+    const a = now?.apps.find((x) => x.id === id);
+    if (a) return displayName(a);
+    if (id === "unattributed") return "Unidentified apps";
+    return now?.appNames.find(([k]) => k === id)?.[1] ?? id;
+  };
 }

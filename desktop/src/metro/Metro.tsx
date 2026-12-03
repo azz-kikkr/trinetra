@@ -185,21 +185,39 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
           for (let k = 0; k < n; k++) {
             const m = markers.current.get(`${edgeId(e)}:${dir}:${k}`);
             const pt = p.getPointAtLength(((k + (dir === "in" ? 0.3 : 0.7)) / n) * len);
-            m?.setAttribute("cx", pt.x.toFixed(1));
-            m?.setAttribute("cy", pt.y.toFixed(1));
+            m?.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
           }
         }
       }
       return;
     }
+    // Sample each line once per data update; frames only interpolate (getPointAtLength on every
+    // frame for every marker kept a core busy). Markers move at most 30 times a second.
+    const SAMPLES = 96;
+    const tables = new Map<string, Float32Array>();
+    for (const e of graph.edges) {
+      const p = paths.current.get(edgeId(e));
+      if (!p) continue;
+      const len = p.getTotalLength();
+      const t = new Float32Array((SAMPLES + 1) * 2);
+      for (let i = 0; i <= SAMPLES; i++) {
+        const pt = p.getPointAtLength((i / SAMPLES) * len);
+        t[i * 2] = pt.x;
+        t[i * 2 + 1] = pt.y;
+      }
+      tables.set(edgeId(e), t);
+    }
     let raf = 0;
+    let last = 0;
     const start = performance.now();
     const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      if (now - last < 1000 / 30) return;
+      last = now;
       const t = (now - start) / 1000;
       for (const e of graph.edges) {
-        const p = paths.current.get(edgeId(e));
-        if (!p) continue;
-        const len = p.getTotalLength();
+        const table = tables.get(edgeId(e));
+        if (!table) continue;
         for (const [dir, r] of [["in", e.rateIn], ["out", e.rateOut]] as const) {
           const n = markerCount(r);
           const period = travelSecs(r);
@@ -208,13 +226,15 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
             if (!m) continue;
             let f = (t / period + k / n) % 1;
             if (dir === "in") f = 1 - f; // downloads travel from the network towards the app
-            const pt = p.getPointAtLength(f * len);
-            m.setAttribute("cx", pt.x.toFixed(1));
-            m.setAttribute("cy", pt.y.toFixed(1));
+            const pos = f * SAMPLES;
+            const i = Math.min(SAMPLES - 1, Math.floor(pos));
+            const w = pos - i;
+            const x = table[i * 2] + (table[i * 2 + 2] - table[i * 2]) * w;
+            const y = table[i * 2 + 1] + (table[i * 2 + 3] - table[i * 2 + 1]) * w;
+            m.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
           }
         }
       }
-      raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
@@ -291,8 +311,9 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
                         }}
                         className={`metro-marker ${dir}`}
                         r={3.2}
-                        cx={-20}
-                        cy={-20}
+                        cx={0}
+                        cy={0}
+                        transform="translate(-20 -20)"
                       />
                     );
                   });

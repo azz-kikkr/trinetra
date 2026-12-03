@@ -5,12 +5,13 @@ import { useNav } from "../nav";
 import { usePoll } from "../Sections";
 import { CopyValue } from "../ui/CopyValue";
 import { atlasOverview } from "./api";
-import { Asn, bytes, Value } from "./common";
+import { Asn, bytes, useAppName, Value } from "./common";
 import { OfflineData } from "./OfflineData";
 import { WorldMap } from "./WorldMap";
 
 export function Overview() {
   const nav = useNav();
+  const appName = useAppName();
   const o = usePoll(atlasOverview, [], 5000);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState<string | null>(null);
@@ -43,7 +44,7 @@ export function Overview() {
       <div className="columns">
         <section className="stack">
           <div>
-            <h2 className="list-title">By estimated country</h2>
+            <h2 className="list-title atlas-title">By estimated country</h2>
             {country && (
               <button type="button" className="atlas-chip" onClick={() => setCountry(null)}>
                 Showing {country} only ✕
@@ -79,7 +80,7 @@ export function Overview() {
         </section>
         <section className="stack">
           <div>
-            <h2 className="list-title">By network (ASN){country ? ` in ${country}` : ""}</h2>
+            <h2 className="list-title atlas-title">By network (ASN){country ? ` in ${country}` : ""}</h2>
             <p className="subtle">Network ownership from DB-IP IP to ASN Lite. Public addresses only.</p>
             <table className="atlas-table">
               <thead>
@@ -96,7 +97,7 @@ export function Overview() {
                     <td>{n.connections}</td>
                     <td className="atlas-apps">
                       {n.apps.slice(0, 4).map((a) => (
-                        <button key={a} type="button" className="atlas-link" onClick={() => nav.openApp(a)}>{a}</button>
+                        <button key={a} type="button" className="atlas-link" onClick={() => nav.openApp(a)}>{appName(a)}</button>
                       ))}
                     </td>
                   </tr>
@@ -110,7 +111,7 @@ export function Overview() {
 
       <section className="stack">
         <div>
-          <h2 className="list-title">Observed network prefixes</h2>
+          <h2 className="list-title atlas-title">Observed network prefixes</h2>
           <p className="subtle">
             DB-IP network blocks containing addresses this computer talked to (from routing data when the database was built,
             not a live BGP view). Search by prefix, ASN, organisation or country code.
@@ -149,7 +150,7 @@ export function Overview() {
       {o.historyNetworks.length > 0 && (
         <section className="stack">
           <div>
-            <h2 className="list-title">Networks in history (last {o.historyHours} h)</h2>
+            <h2 className="list-title atlas-title">Networks in history (last {o.historyHours} h)</h2>
             <p className="subtle">From the local history database; it records networks, not countries.</p>
             <table className="atlas-table">
               <tbody>

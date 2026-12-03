@@ -483,7 +483,7 @@ details.advanced[open] > summary { margin-bottom: 24px; }
 .metro-header > div:first-child, .river-header > div:first-child { display: flex; flex-direction: column; gap: 4px; max-width: 70ch; }
 .metro-controls, .river-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .metro { margin: 0; display: flex; flex-direction: column; gap: 10px; }
-.metro-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.metro-svg { display: block; width: 100%; height: auto; overflow: visible; contain: paint; will-change: transform; }
 .metro-heads text { fill: var(--text-2); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .metro-line { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity 0.2s ease; }
 .metro-edge.observed .metro-line, .metro-line.observed { stroke: var(--glacier); opacity: 0.8; }

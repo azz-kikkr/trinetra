@@ -7,7 +7,7 @@ import { usePoll } from "../Sections";
 import { CopyValue } from "../ui/CopyValue";
 import { targetLabel, type Target } from "../ui/target";
 import * as api from "./api";
-import { Asn, bytes, External, Field, Value, useOnDemand, when } from "./common";
+import { Asn, bytes, External, Field, Value, useAppName, useOnDemand, when } from "./common";
 import { WorldMap } from "./WorldMap";
 
 const RPKI: Record<string, string> = {
@@ -43,6 +43,7 @@ export function Investigate({ target, tab, port }: { target: Target; tab: AtlasT
 
 function LocalView({ local, target }: { local?: api.AtlasLocal; target: Target }) {
   const nav = useNav();
+  const appName = useAppName();
   if (!local) return <p className="subtle">Reading local observations…</p>;
   const g = local.geo;
   const o = local.observed;
@@ -105,7 +106,7 @@ function LocalView({ local, target }: { local?: api.AtlasLocal; target: Target }
               <Field label="Connections">{o.connections} to {o.addresses} address{o.addresses === 1 ? "" : "es"}</Field>
               <Field label="Apps">
                 {o.apps.map(([a, b]) => (
-                  <button key={a} type="button" className="atlas-link" onClick={() => nav.openApp(a)}>{a} ({bytes(b)})</button>
+                  <button key={a} type="button" className="atlas-link" onClick={() => nav.openApp(a)}>{appName(a)} ({bytes(b)})</button>
                 ))}
               </Field>
               {o.services.length > 0 && (
@@ -123,7 +124,7 @@ function LocalView({ local, target }: { local?: api.AtlasLocal; target: Target }
       {o.byAddress.length > 0 && (
         <section className="stack">
           <div>
-            <h2 className="list-title">Addresses</h2>
+            <h2 className="list-title atlas-title">Addresses</h2>
             <table className="atlas-table">
               <thead><tr><th>Address</th><th>Names seen</th><th>Ports</th><th>Network</th><th>Country (est.)</th><th>Traffic</th></tr></thead>
               <tbody>
