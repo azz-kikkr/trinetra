@@ -1,6 +1,7 @@
 // Glance flyout page (rendered in the "flyout" window, index.html#/flyout). OWNER: UX workstream.
 // With `pinned=1` in the hash it is the pinned floating widget: compact, no Quit or Pin.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { fetchIcon, formatBytes, formatRate, friendlyInterface, setPaused } from "../api";
 import { fetchGlance, type GlanceApp, type GlanceSummary } from "./api";
 import { sparkPath, startOfTodayUnix, useLivePoll } from "./live";
@@ -15,7 +16,7 @@ function appLabel(a: GlanceApp): string {
 }
 
 /** Rolling 60 s graph: download filled above, upload as a line. */
-export function MinuteGraph({ points, height = 56 }: { points: [number, number][]; height?: number }) {
+export function MinuteGraph({ points, height = 44 }: { points: [number, number][]; height?: number }) {
   const W = 240;
   const max = Math.max(1, ...points.map(([i, o]) => Math.max(i, o)));
   const down = sparkPath(points, 0, W, height, max, 60);
@@ -66,7 +67,40 @@ function status(g: GlanceSummary): string {
   return g.interface ? `Monitoring ${friendlyInterface(g.interface)}` : "Monitoring";
 }
 
+/** Small icon button with a tooltip; the label is also its accessible name. */
+function Act({ label, onClick, pressed, children }: { label: string; onClick: () => void; pressed?: boolean; children: ReactNode }) {
+  return (
+    <button type="button" className="glance-act" title={label} aria-label={label} aria-pressed={pressed} onClick={onClick}>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        {children}
+      </svg>
+    </button>
+  );
+}
+
+/** The window follows the content's height (the backend keeps it on screen). */
+function useFitWindow(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let last = 0;
+    const fit = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (Math.abs(h - last) > 1) {
+        last = h;
+        invoke("glance_fit", { height: h }).catch(() => {});
+      }
+    };
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    fit();
+    return () => ro.disconnect();
+  }, [ref]);
+}
+
 export default function Flyout() {
+  const root = useRef<HTMLElement>(null);
+  useFitWindow(root);
   const live = useLivePoll(() => fetchGlance(startOfTodayUnix()), [], 1000);
   const g = live.value;
   const icons = useIcons(g?.topApps ?? []);
@@ -83,7 +117,7 @@ export default function Flyout() {
   const paused = g?.paused ?? false;
   const unknown = !g || g.state !== "running" || paused;
   return (
-    <main className={pinned ? "glance glance-pinned" : "glance"} aria-label="Trinetra Glance">
+    <main ref={root} className={pinned ? "glance glance-pinned" : "glance"} aria-label="Trinetra Glance">
       <header className="glance-head" data-tauri-drag-region={pinned || undefined}>
         <span className={paused || g?.state !== "running" ? "pulse paused" : "pulse"} aria-hidden="true" />
         <span className="glance-status" role="status">
@@ -108,17 +142,16 @@ export default function Flyout() {
         </div>
       </section>
 
-      {g && <MinuteGraph points={g.timeline} height={pinned ? 40 : 56} />}
+      {g && <MinuteGraph points={g.timeline} height={pinned ? 32 : 44} />}
 
-      {!pinned && (
-        <section aria-label="Most active apps">
+      <section aria-label="Most active apps">
           <h2 className="glance-title">Active now</h2>
           {g && g.topApps.length > 0 ? (
             <ul className="glance-apps" role="list">
-              {g.topApps.map((a) => (
+              {g.topApps.slice(0, pinned ? 3 : 4).map((a) => (
                 <li key={a.id}>
                   {a.iconKey && icons[a.iconKey] ? (
-                    <img src={icons[a.iconKey]} alt="" width={18} height={18} />
+                    <img src={icons[a.iconKey]} alt="" width={16} height={16} />
                   ) : (
                     <span className="glance-icon" aria-hidden="true" />
                   )}
@@ -133,7 +166,6 @@ export default function Flyout() {
             <p className="subtle">{paused ? "Paused." : "No app is using the network."}</p>
           )}
         </section>
-      )}
 
       {g && (
         <p className="glance-today">
@@ -146,42 +178,42 @@ export default function Flyout() {
       )}
 
       <nav className="glance-actions" aria-label="Glance actions">
-        <button type="button" onClick={() => openMain("metro").then((ok) => tell(ok, "Opening Trinetra"))}>
-          Open Metro
-        </button>
-        <button type="button" onClick={() => openMain("river").then((ok) => tell(ok, "Opening Trinetra"))}>
-          Open River
-        </button>
+        <Act label="Open Network Metro" onClick={() => openMain("metro").then((ok) => tell(ok, "Opening Trinetra"))}>
+          <path d="M5 6a2 2 0 1 0 0 .1M19 18a2 2 0 1 0 0 .1M5 6h7l4 12h3M12 6v12" />
+        </Act>
+        <Act label="Open Packet River" onClick={() => openMain("river").then((ok) => tell(ok, "Opening Trinetra"))}>
+          <path d="M3 8c3-3 6 3 9 0s6 3 9 0M3 16c3-3 6 3 9 0s6 3 9 0" />
+        </Act>
         {g && g.state === "running" && (
-          <button
-            type="button"
-            aria-pressed={paused}
+          <Act
+            label={paused ? "Resume monitoring" : "Pause monitoring"}
+            pressed={paused}
             onClick={() =>
               setPaused(!paused)
                 .then(live.refresh)
                 .catch(() => setNote("Couldn’t change monitoring."))
             }
           >
-            {paused ? "Resume monitoring" : "Pause monitoring"}
-          </button>
+            {paused ? <path d="M8 5l11 7-11 7z" /> : <path d="M8 5v14M16 5v14" />}
+          </Act>
         )}
-        {!pinned && (
+        <span className="glance-act-gap" />
+        {pinned ? (
+          <Act label="Unpin widget" onClick={() => setWidget(false).then((ok) => tell(ok, "Unpinning"))}>
+            <path d="M6 6l12 12M18 6L6 18" />
+          </Act>
+        ) : (
           <>
-            <button type="button" onClick={() => setWidget(true).then((ok) => tell(ok, "The pinned widget"))}>
-              Pin widget
-            </button>
-            <button type="button" onClick={() => setHud(true).then((ok) => tell(ok, "The HUD"))}>
-              Show HUD
-            </button>
-            <button type="button" className="glance-quit" onClick={() => quitApp().then((ok) => tell(ok, "Quit"))}>
-              Quit
-            </button>
+            <Act label="Pin as a floating widget" onClick={() => setWidget(true).then((ok) => tell(ok, "The pinned widget"))}>
+              <path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7" />
+            </Act>
+            <Act label="Show the always-on-top HUD" onClick={() => setHud(true).then((ok) => tell(ok, "The HUD"))}>
+              <path d="M3 9h18v6H3zM6 12h4M14 12h4" />
+            </Act>
+            <Act label="Quit Trinetra" onClick={() => quitApp().then((ok) => tell(ok, "Quit"))}>
+              <path d="M12 3v8M6.5 6.5a8 8 0 1 0 11 0" />
+            </Act>
           </>
-        )}
-        {pinned && (
-          <button type="button" onClick={() => setWidget(false).then((ok) => tell(ok, "Unpinning"))}>
-            Unpin
-          </button>
         )}
       </nav>
       {note && (

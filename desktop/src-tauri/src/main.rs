@@ -13,32 +13,32 @@ use trinetra_core::backend::history::{NetworkTotal, ServiceTotal};
 use trinetra_core::backend::intel::{self, Measurement, Routing};
 use trinetra_core::backend::{AppDetail, HistorySnapshot, LocalIntel, Monitor, NowSnapshot, ServiceDetail, Summary};
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn now(monitor: tauri::State<'_, Monitor>) -> NowSnapshot {
     monitor.now()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn services(monitor: tauri::State<'_, Monitor>) -> Vec<ServiceTotal> {
     monitor.services()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn service_detail(monitor: tauri::State<'_, Monitor>, name: String) -> Option<ServiceDetail> {
     monitor.service_detail(&name)
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn networks(monitor: tauri::State<'_, Monitor>) -> Vec<NetworkTotal> {
     monitor.networks()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn history(monitor: tauri::State<'_, Monitor>) -> HistorySnapshot {
     monitor.history()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn set_history_retention(monitor: tauri::State<'_, Monitor>, hours: u64) {
     monitor.set_history_retention(hours);
 }
@@ -51,7 +51,7 @@ fn native_messaging_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, St
 }
 
 /// Lets Firefox, Chrome, Edge and Brave start the companion host (current user only).
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn connect_browsers(app: tauri::AppHandle) -> Result<(), String> {
     let host = std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -64,33 +64,33 @@ fn connect_browsers(app: tauri::AppHandle) -> Result<(), String> {
     browser::register_hosts(&native_messaging_dir(&app)?, &host)
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn disconnect_browsers(app: tauri::AppHandle) -> Result<(), String> {
     browser::unregister_hosts(&native_messaging_dir(&app)?);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn browsers_connected(app: tauri::AppHandle) -> bool {
     native_messaging_dir(&app).is_ok_and(|d| d.join("firefox.json").is_file())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn summary(monitor: tauri::State<'_, Monitor>, since: u64) -> Summary {
     monitor.summary(since)
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn set_paused(monitor: tauri::State<'_, Monitor>, paused: bool) {
     monitor.set_paused(paused);
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn delete_history(monitor: tauri::State<'_, Monitor>) {
     monitor.delete_history();
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn local_intel(monitor: tauri::State<'_, Monitor>, address: std::net::IpAddr) -> LocalIntel {
     monitor.intel(address)
 }
@@ -109,22 +109,103 @@ async fn measure(address: std::net::IpAddr, port: Option<u16>) -> Result<Measure
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn browser(monitor: tauri::State<'_, Monitor>) -> BrowserSnapshot {
     monitor.browser()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn app_detail(monitor: tauri::State<'_, Monitor>, id: String) -> Option<AppDetail> {
     monitor.app_detail(&id)
 }
 
 /// Executable icon as a data URL.
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn app_icon(monitor: tauri::State<'_, Monitor>, key: String) -> Option<String> {
     let icon = monitor.icon(&key)?;
     let data = base64::engine::general_purpose::STANDARD.encode(&icon.bytes);
     Some(format!("data:{};base64,{data}", icon.mime))
+}
+
+/// Responsiveness reports from the web pages (event-loop stalls, IPC calls still pending).
+/// Async, so it never waits for the main thread itself. Bounded: text is truncated.
+#[tauri::command]
+async fn diag_report(window: tauri::WebviewWindow, what: String) {
+    let what: String = what.chars().take(300).collect();
+    trinetra_core::backend::diag::event(&format!("frontend {}: {what}", window.label()));
+}
+
+/// Main-thread heartbeat: every 500 ms the main thread is asked to run a no-op. A reply later
+/// than 1 s is logged with the locks held at that moment, and again when the thread resumes.
+/// This separates a blocked main thread (backend or window work) from a busy web view.
+fn start_heartbeat(app: tauri::AppHandle) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+    let base = Instant::now();
+    let ms = move || u64::try_from(base.elapsed().as_millis()).unwrap_or(u64::MAX).max(1);
+    // when the outstanding probe was sent (0 = none outstanding)
+    let sent = Arc::new(AtomicU64::new(0));
+    // a stall was logged for the outstanding probe
+    let stalled = Arc::new(AtomicBool::new(false));
+    let _ = std::thread::Builder::new().name("diag-heartbeat".into()).spawn(move || {
+        let mut reported_holds: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut silent_reported = false;
+        let mut beat: u64 = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            beat += 1;
+            if beat % 10 == 0 {
+                // locks held for seconds: a deadlock never finishes a wait, so it is caught here
+                let long = trinetra_core::backend::diag::long_holders(Duration::from_secs(5));
+                reported_holds.retain(|k| long.iter().any(|(id, _)| id == k));
+                for (id, text) in long {
+                    if reported_holds.insert(id) {
+                        trinetra_core::backend::diag::event(&format!("long lock hold: {text}"));
+                    }
+                }
+                // capture delivered nothing while monitoring runs (data stops, UI may be fine)
+                match trinetra_core::backend::diag::capture_silence() {
+                    Some(d) if d >= Duration::from_secs(15) && !silent_reported => {
+                        silent_reported = true;
+                        trinetra_core::backend::diag::event(&format!("capture delivered no update for {} s", d.as_secs()));
+                    }
+                    Some(d) if d < Duration::from_secs(15) && silent_reported => {
+                        silent_reported = false;
+                        trinetra_core::backend::diag::event("capture updates resumed");
+                    }
+                    _ => {}
+                }
+            }
+            let pending = sent.load(Ordering::Acquire);
+            if pending != 0 {
+                let late = ms().saturating_sub(pending);
+                if late >= 1000 && !stalled.swap(true, Ordering::AcqRel) {
+                    let holders = trinetra_core::backend::diag::holders();
+                    trinetra_core::backend::diag::event(&format!(
+                        "main thread unresponsive for {late} ms; locks held: {}",
+                        if holders.is_empty() { "none" } else { &holders }
+                    ));
+                }
+                continue;
+            }
+            sent.store(ms(), Ordering::Release);
+            let (done, was_stalled) = (Arc::clone(&sent), Arc::clone(&stalled));
+            let probe = app.run_on_main_thread(move || {
+                let started = done.load(Ordering::Acquire);
+                if was_stalled.swap(false, Ordering::AcqRel) {
+                    trinetra_core::backend::diag::event(&format!(
+                        "main thread resumed after {} ms",
+                        ms().saturating_sub(started)
+                    ));
+                }
+                done.store(0, Ordering::Release);
+            });
+            if probe.is_err() {
+                return; // the event loop is gone: the app is exiting
+            }
+        }
+    });
 }
 
 /// Shrink the default window when it would not fit the screen (small displays at 125–150% scaling).
@@ -177,6 +258,7 @@ fn main() {
                 fit_to_work_area(&w);
             }
             glance::setup(app)?;
+            start_heartbeat(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -198,6 +280,7 @@ fn main() {
             connect_browsers,
             disconnect_browsers,
             browsers_connected,
+            diag_report,
             // --- UX workstream (cmd_ux) ---
             cmd_ux::metro_graph,
             cmd_ux::activity_window,
@@ -249,6 +332,7 @@ fn main() {
             glance::glance_set_hud,
             glance::glance_quit,
             glance::glance_dismiss,
+            glance::glance_fit,
             // --- end Platform ---
         ])
         .build(tauri::generate_context!())

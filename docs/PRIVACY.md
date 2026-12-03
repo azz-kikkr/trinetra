@@ -28,6 +28,10 @@ no advertising, and it sends nothing about your traffic to the project or to any
 - **Settings**: the retention period is kept in the history file; interface preferences in the
   app's local web storage on this computer.
 - Live connection details are kept in memory only while the app runs.
+- **Responsiveness log** (`diag.log`, at most about 2 MB): only anomalies such as a lock held
+  for more than 250 ms, a stalled window or a pause in capture updates, with internal code
+  locations and times. It contains no addresses, names or traffic, and is never sent anywhere.
+  It's there so you can attach it to a bug report if Trinetra ever stops responding.
 
 ## What leaves your computer
 

@@ -6,13 +6,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod activity;
 pub mod atlas;
 pub mod browser;
+pub mod diag;
 pub mod evidence;
 pub mod history;
 pub mod intel;
@@ -387,6 +388,7 @@ impl Monitor {
     /// Start ordinary monitoring on the interface carrying the default route.
     #[must_use]
     pub fn start(data_dir: Option<PathBuf>) -> Self {
+        diag::init(data_dir.clone());
         packets::init(data_dir.clone());
         let (history, history_error) = match data_dir.map(|d| d.join("history.sqlite")) {
             Some(path) => match history::History::open(&path, unix_now()) {
@@ -471,10 +473,10 @@ impl Monitor {
         snapshot
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The monitor-state lock, timed: slow waits and long holds go to the diagnostics log.
+    #[track_caller]
+    fn lock(&self) -> diag::Timed<'_, State> {
+        diag::lock(&self.state)
     }
 
     #[must_use]
@@ -532,6 +534,7 @@ impl Monitor {
 
     /// Stops or resumes capture, service evidence and the browser companion.
     pub fn set_paused(&self, paused: bool) {
+        diag::note_paused(paused);
         let mut s = self.lock();
         if s.paused.swap(paused, Ordering::Relaxed) != paused {
             if let Some(tx) = &s.freeze_tx {
@@ -1004,7 +1007,7 @@ fn npcap_installed() -> bool {
 }
 
 fn run(state: &Mutex<State>) {
-    let lock = || state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = || diag::lock(state);
     #[cfg(windows)]
     if !npcap_installed() {
         let mut s = lock();
@@ -1080,6 +1083,7 @@ fn run(state: &Mutex<State>) {
 
 /// Same order of operations as the Iced UI's tick handling.
 fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
+    diag::note_tick();
     add_hosts(s, hosts);
     let State {
         info_traffic,

@@ -106,6 +106,18 @@ desktop environment and whether it's Wayland or X11.
 - Full capture stops by itself at its duration limit, or when free disk space falls below the
   limit. The status bar says why.
 
+## Trinetra stops responding or stops updating
+
+Please report it. Attach `diag.log` from the data folder (paths under *Resetting history*
+below). It records only responsiveness anomalies, with no traffic data:
+
+- **"main thread unresponsive"** means every Trinetra window froze;
+- **"page event loop stalled"** means one page was busy;
+- **"IPC call … pending"** means the backend was slow to answer;
+- **"long lock hold"** means an internal lock was held for seconds;
+- **"capture delivered no update"** means capture stopped (for example after sleep or a network
+  change) while the interface stayed responsive.
+
 ## Resetting history
 
 *History → Delete all history* removes saved totals. Or close Trinetra and delete the data

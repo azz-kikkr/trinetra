@@ -64,9 +64,33 @@ pub fn still_visible(position: (i32, i32), width: i32, monitors: &[Area]) -> boo
     monitors.iter().any(|m| probe.iter().any(|&(px, py)| m.contains(px, py)))
 }
 
+/// New top-left corner after a window (`current`) changes height to fit its content: the edge
+/// nearest the screen edge it sits on stays put (bottom half: the bottom edge, e.g. a flyout above
+/// a bottom taskbar; top half: the top edge), and the result stays inside `work`.
+#[must_use]
+pub fn refit(current: Area, height: i32, work: Area, margin: i32) -> (i32, i32) {
+    let centre = current.y + current.height / 2;
+    let y = if centre >= work.y + work.height / 2 { current.bottom() - height } else { current.y };
+    let x = clamp(current.x, work.x, work.right() - current.width);
+    (x, clamp(y, work.y + margin, work.bottom() - height - margin))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refit_keeps_the_edge_nearest_the_taskbar() {
+        // flyout above a bottom taskbar shrinks: its bottom edge stays where it was
+        let flyout = Area { x: 1500, y: 532, width: 300, height: 500 };
+        assert_eq!(refit(flyout, 320, WORK, 8), (1500, 712));
+        // a window near the top (macOS menu bar, top panels) keeps its top edge
+        let top = Area { x: 1500, y: 8, width: 300, height: 500 };
+        assert_eq!(refit(top, 320, WORK, 8), (1500, 8));
+        // growing never leaves the work area
+        let low = Area { x: 1800, y: 900, width: 300, height: 100 };
+        assert_eq!(refit(low, 600, WORK, 8), (1620, 1040 - 600 - 8));
+    }
 
     const WORK: Area = Area { x: 0, y: 0, width: 1920, height: 1040 }; // taskbar 40 px at the bottom
 

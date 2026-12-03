@@ -4,6 +4,9 @@ import App from "./App";
 import Flyout from "./glance/Flyout";
 import Hud from "./glance/Hud";
 import "./styles.css";
+import { installDiagnostics } from "./diag";
+
+installDiagnostics();
 
 // One bundle, several windows: the Glance flyout (and pinned widget) and HUD windows load
 // index.html#/flyout[?pinned=1] and index.html#/hud.

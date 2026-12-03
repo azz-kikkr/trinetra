@@ -28,7 +28,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::networking::types::data_info::DataInfo;
@@ -127,8 +127,10 @@ type CachedAnalysis = ((u64, u64), Arc<Analysis>);
 
 static LAB: OnceLock<Lab> = OnceLock::new();
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Lab locks are timed like the monitor's: slow waits and long holds go to the diagnostics log.
+#[track_caller]
+fn lock<T>(m: &Mutex<T>) -> super::diag::Timed<'_, T> {
+    super::diag::lock_named("lab", m)
 }
 
 fn lab() -> &'static Lab {

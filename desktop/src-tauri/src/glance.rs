@@ -32,9 +32,13 @@ const TRAY_ID: &str = "glance";
 const ICON_SIZE: u32 = 32;
 const MARGIN: i32 = 8;
 /// Logical sizes of the Glance windows.
-const FLYOUT_SIZE: (f64, f64) = (360.0, 520.0);
-const WIDGET_SIZE: (f64, f64) = (320.0, 420.0);
-const HUD_SIZE: (f64, f64) = (280.0, 72.0);
+/// Flyout and widget start at this height and are then fitted to their content
+/// ([`glance_fit`]); the HUD is a fixed compact strip.
+const FLYOUT_SIZE: (f64, f64) = (300.0, 360.0);
+const WIDGET_SIZE: (f64, f64) = (300.0, 220.0);
+const HUD_SIZE: (f64, f64) = (208.0, 44.0);
+/// Bounds for content-fitted heights (logical pixels).
+const FIT_HEIGHT: (f64, f64) = (120.0, 640.0);
 /// Sections the main window understands (see `Section` in `nav.ts`).
 const SECTIONS: &[&str] = &[
     "metro", "river", "atlas", "lab", "apps", "services", "networks", "history", "about",
@@ -735,7 +739,7 @@ pub struct GlanceSettings {
     pub hud: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn glance_settings(app: AppHandle) -> GlanceSettings {
     let g = app.state::<Glance>();
     let s = lock(&g.settings).clone();
@@ -791,6 +795,44 @@ pub async fn glance_set_hud(app: AppHandle, visible: bool) -> Result<(), String>
 #[tauri::command]
 pub fn glance_quit(app: AppHandle) {
     quit(&app);
+}
+
+/// The flyout and widget pages report their content height; the window is resized to it
+/// (logical pixels, bounded), keeping the edge nearest the taskbar or menu bar in place and the
+/// window inside the work area of its monitor. Async: never runs on the main thread.
+#[tauri::command]
+pub async fn glance_fit(window: WebviewWindow, height: f64) -> Result<(), String> {
+    if !matches!(window.label(), "flyout" | "widget") || !height.is_finite() {
+        return Ok(());
+    }
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let inner = window.inner_size().map_err(|e| e.to_string())?;
+    let frame = i32::try_from(size.height.saturating_sub(inner.height)).unwrap_or(0);
+    #[allow(clippy::cast_possible_truncation)]
+    let wanted = (height.clamp(FIT_HEIGHT.0, FIT_HEIGHT.1) * scale).round() as i32;
+    let current_inner = i32::try_from(inner.height).unwrap_or(0);
+    if (wanted - current_inner).abs() <= 1 {
+        return Ok(());
+    }
+    let current = place::Area {
+        x: pos.x,
+        y: pos.y,
+        width: i32::try_from(size.width).unwrap_or(0),
+        height: i32::try_from(size.height).unwrap_or(0),
+    };
+    let work = window.current_monitor().ok().flatten().map(|m| work_area(&m));
+    window
+        .set_size(tauri::PhysicalSize::new(inner.width, u32::try_from(wanted).unwrap_or(inner.height)))
+        .map_err(|e| e.to_string())?;
+    if let Some(work) = work {
+        #[allow(clippy::cast_possible_truncation)]
+        let margin = (f64::from(MARGIN) * scale).round() as i32;
+        let (x, y) = place::refit(current, wanted + frame, work, margin);
+        window.set_position(PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Escape in the flyout (injected script) closes it.

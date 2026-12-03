@@ -31,12 +31,12 @@ fn external(target: &RawTarget) -> Result<Target, String> {
     Ok(t)
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_overview(monitor: tauri::State<'_, Monitor>) -> AtlasOverview {
     monitor.atlas_overview()
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_local(app: tauri::AppHandle, monitor: tauri::State<'_, Monitor>, target: RawTarget) -> Result<AtlasLocal, String> {
     let t = Target::parse(&target)?;
     Ok(monitor.atlas_local(&t, data_dir(&app).as_deref()))
@@ -92,7 +92,7 @@ pub async fn atlas_dns(target: RawTarget) -> Result<Dns, String> {
 }
 
 /// The system's configured DNS resolvers (offline; shown before a DNS lookup).
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_resolvers() -> Vec<std::net::IpAddr> {
     dns::system_resolvers()
 }
@@ -109,7 +109,7 @@ pub async fn atlas_trace(address: std::net::IpAddr, port: Option<u16>) -> Result
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_bootstrap_info(app: tauri::AppHandle) -> BootstrapInfo {
     bootstrap::info(data_dir(&app).as_deref())
 }
@@ -119,7 +119,7 @@ pub async fn atlas_bootstrap_refresh(app: tauri::AppHandle) -> Result<BootstrapI
     bootstrap::refresh(&required_dir(&app)?).await
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_city_status(app: tauri::AppHandle) -> Result<CityDbStatus, String> {
     Ok(geo::city_status(&required_dir(&app)?))
 }
@@ -129,7 +129,7 @@ pub async fn atlas_city_download(app: tauri::AppHandle) -> Result<CityDbStatus, 
     geo::city_download(required_dir(&app)?).await
 }
 
-#[tauri::command]
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 pub fn atlas_city_remove(app: tauri::AppHandle) -> Result<CityDbStatus, String> {
     geo::city_remove(&required_dir(&app)?)
 }

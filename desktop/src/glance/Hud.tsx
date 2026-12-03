@@ -21,18 +21,24 @@ export default function Hud() {
       : "Not monitoring"
     : `Download ${formatRate(g.rateIn)}, upload ${formatRate(g.rateOut)}`;
   return (
-    <div className="hud" data-tauri-drag-region role="status" aria-label={label} onDoubleClick={() => setHud(false)}>
-      <span className="hud-rate" aria-hidden="true">
-        <span className="hud-in">↓</span> {unknown ? "—" : formatRate(g.rateIn)}
-      </span>
-      <span className="hud-rate" aria-hidden="true">
-        <span className="hud-out">↑</span> {unknown ? "—" : formatRate(g.rateOut)}
-      </span>
-      <svg className="hud-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">
-        <path className="in" d={sparkPath(pts, 0, 60, 18, max, 60)} vectorEffect="non-scaling-stroke" />
-        <path className="out" d={sparkPath(pts, 1, 60, 18, max, 60)} vectorEffect="non-scaling-stroke" />
+    <div className="hud" data-tauri-drag-region onDoubleClick={() => setHud(false)}>
+      <div className="hud-rates" role="status" aria-label={label} data-tauri-drag-region>
+        <span className="hud-rate" aria-hidden="true" data-tauri-drag-region>
+          <span className="hud-in">↓</span> {unknown ? (g?.paused ? "Paused" : "—") : formatRate(g.rateIn)}
+        </span>
+        <span className="hud-rate" aria-hidden="true" data-tauri-drag-region>
+          <span className="hud-out">↑</span> {unknown ? "—" : formatRate(g.rateOut)}
+        </span>
+      </div>
+      <svg className="hud-spark" viewBox="0 0 60 22" preserveAspectRatio="none" aria-hidden="true" data-tauri-drag-region>
+        <path className="in" d={sparkPath(pts, 0, 60, 22, max, 60)} vectorEffect="non-scaling-stroke" />
+        <path className="out" d={sparkPath(pts, 1, 60, 22, max, 60)} vectorEffect="non-scaling-stroke" />
       </svg>
-      {g?.paused && <span className="hud-paused">Paused</span>}
+      <button type="button" className="hud-close" title="Hide HUD" aria-label="Hide HUD" onClick={() => setHud(false)}>
+        <svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
     </div>
   );
 }
