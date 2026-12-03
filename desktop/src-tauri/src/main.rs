@@ -199,7 +199,10 @@ fn main() {
             disconnect_browsers,
             browsers_connected,
             // --- UX workstream (cmd_ux) ---
-            cmd_ux::ux_ready,
+            cmd_ux::metro_graph,
+            cmd_ux::activity_window,
+            cmd_ux::interval_detail,
+            cmd_ux::glance_summary,
             // --- end UX ---
             // --- Internet intelligence workstream (cmd_atlas) ---
             cmd_atlas::atlas_ready,
