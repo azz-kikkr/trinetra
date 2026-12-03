@@ -205,7 +205,22 @@ fn main() {
             cmd_ux::glance_summary,
             // --- end UX ---
             // --- Internet intelligence workstream (cmd_atlas) ---
-            cmd_atlas::atlas_ready,
+            cmd_atlas::atlas_overview,
+            cmd_atlas::atlas_local,
+            cmd_atlas::atlas_routing,
+            cmd_atlas::atlas_as_routing,
+            cmd_atlas::atlas_routing_history,
+            cmd_atlas::atlas_neighbours,
+            cmd_atlas::atlas_rdap,
+            cmd_atlas::atlas_whois,
+            cmd_atlas::atlas_dns,
+            cmd_atlas::atlas_resolvers,
+            cmd_atlas::atlas_trace,
+            cmd_atlas::atlas_bootstrap_info,
+            cmd_atlas::atlas_bootstrap_refresh,
+            cmd_atlas::atlas_city_status,
+            cmd_atlas::atlas_city_download,
+            cmd_atlas::atlas_city_remove,
             // --- end Internet intelligence ---
             // --- Packet engineering workstream (cmd_lab) ---
             cmd_lab::lab_ready,
