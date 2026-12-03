@@ -1117,6 +1117,7 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
     let now = unix_now();
     let tick = Bandwidth::from_data(&msg.tot_data_info);
     s.history.record_total(now, tick.total_in, tick.total_out);
+    s.activity.tick(now, tick.total_in, tick.total_out);
     let evidence = Arc::clone(&s.evidence);
     let ev = evidence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut deltas: HashMap<AddressPortPair, (u64, u64)> = HashMap::new();
