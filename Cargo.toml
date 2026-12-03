@@ -89,6 +89,8 @@ interprocess = "2.4"
 psl = "2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 pelite = "0.10.0"
+# Packet Laboratory: free-space check for rolling captures (all platforms)
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
 gag = "1.0.0"
