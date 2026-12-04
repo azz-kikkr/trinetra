@@ -180,12 +180,15 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
         const p = paths.current.get(edgeId(e));
         if (!p) continue;
         const len = p.getTotalLength();
+        if (!Number.isFinite(len) || len <= 0) continue; // not laid out (hidden or changing)
         for (const [dir, r] of [["in", e.rateIn], ["out", e.rateOut]] as const) {
           const n = markerCount(r);
           for (let k = 0; k < n; k++) {
             const m = markers.current.get(`${edgeId(e)}:${dir}:${k}`);
             const pt = p.getPointAtLength(((k + (dir === "in" ? 0.3 : 0.7)) / n) * len);
-            m?.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
+            if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+              m?.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
+            }
           }
         }
       }
@@ -199,13 +202,16 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
       const p = paths.current.get(edgeId(e));
       if (!p) continue;
       const len = p.getTotalLength();
+      if (!Number.isFinite(len) || len <= 0) continue; // not laid out (hidden or changing)
       const t = new Float32Array((SAMPLES + 1) * 2);
-      for (let i = 0; i <= SAMPLES; i++) {
+      let ok = true;
+      for (let i = 0; i <= SAMPLES && ok; i++) {
         const pt = p.getPointAtLength((i / SAMPLES) * len);
+        ok = Number.isFinite(pt.x) && Number.isFinite(pt.y);
         t[i * 2] = pt.x;
         t[i * 2 + 1] = pt.y;
       }
-      tables.set(edgeId(e), t);
+      if (ok) tables.set(edgeId(e), t);
     }
     let raf = 0;
     let last = 0;
@@ -231,6 +237,7 @@ function Diagram({ graph, icons, onToggleGroup }: { graph: MetroGraph; icons: Re
             const w = pos - i;
             const x = table[i * 2] + (table[i * 2 + 2] - table[i * 2]) * w;
             const y = table[i * 2 + 1] + (table[i * 2 + 3] - table[i * 2 + 1]) * w;
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
             m.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
           }
         }
