@@ -54,6 +54,15 @@ fn native_messaging_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, St
 /// version made for this user (Windows registry keys, Linux/macOS host manifests), so browsers
 /// no longer try to start a helper that isn't shipped any more. Only Trinetra's own entries.
 fn remove_companion_registration(app: &tauri::AppHandle) {
+    // Windows: an in-place upgrade keeps files the new installer no longer ships; remove the
+    // retired helper, but only from an installer-managed folder (it holds uninstall.exe).
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let stale = exe.with_file_name("trinetra-browser-host.exe");
+        if stale.is_file() && exe.with_file_name("uninstall.exe").is_file() {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
     let Ok(dir) = native_messaging_dir(app) else { return };
     // the manifests a registration wrote are the marker: nothing to do on fresh installs
     if dir.join("firefox.json").is_file() || dir.join("chromium.json").is_file() {
