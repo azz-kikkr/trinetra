@@ -96,8 +96,11 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --rem
 Start-Process $exe
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
 WaitFor { (MainWindows).Count -eq 1 } 30 | Out-Null
-Start-Sleep 5
-& node "$PSScriptRoot\cdp-eval.mjs" 9333 "window.__TAURI_INTERNALS__.invoke('glance_quit').then(()=>'quit')" | Out-Null
+# the page must be reachable over DevTools before the Quit command can be sent
+Check (WaitFor { try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9333/json -TimeoutSec 2).Content -match 'tauri.localhost/"' } catch { $false } } 45) "the app page is reachable to send Quit"
+$sent = $null
+WaitFor { $script:sent = & node "$PSScriptRoot\cdp-eval.mjs" 9333 "window.__TAURI_INTERNALS__.invoke('glance_quit').then(()=>'quit')" 2>$null; "$script:sent" -match 'quit' } 20 | Out-Null
+Check ("$sent" -match 'quit') "Quit command accepted"
 Check (WaitFor { (Procs).Count -eq 0 } 15) "Quit ends the process"
 Check (-not (WriterLocked)) "Quit releases the writer lock"
 Start-Process $exe
