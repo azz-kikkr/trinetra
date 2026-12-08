@@ -7097,7 +7097,7 @@ dependencies = [
 
 [[package]]
 name = "sniffnet"
-version = "0.3.0-rc.3"
+version = "0.3.0-rc.4"
 dependencies = [
  "async-channel",
  "clap",
@@ -7766,6 +7766,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
 name = "tauri-runtime"
 version = "2.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8295,7 +8311,7 @@ dependencies = [
 
 [[package]]
 name = "trinetra"
-version = "0.3.0-rc.3"
+version = "0.3.0-rc.4"
 dependencies = [
  "base64 0.22.1",
  "rfd",
@@ -8306,6 +8322,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
 ]
 
 [[package]]

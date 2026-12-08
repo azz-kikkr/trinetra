@@ -252,7 +252,11 @@ fn sample_once(shared: &Shared, states: &mut HashMap<String, CounterState>, samp
                     Origin::Measured => {
                         store.add(&r.id, RX, from, to, d.rx);
                         store.add(&r.id, TX, from, to, d.tx);
-                        store.add(&r.id, MEASURED_S, from, to, d.to - d.from);
+                        // coverage only for interfaces that carry traffic: idle adapters (WAN
+                        // miniports, Teredo...) would otherwise add rows every 5 minutes for nothing
+                        if r.rx_bytes > 0 || r.tx_bytes > 0 {
+                            store.add(&r.id, MEASURED_S, from, to, d.to - d.from);
+                        }
                     }
                     Origin::Recovered => {
                         store.add(&r.id, REC_RX, from, to, d.rx);

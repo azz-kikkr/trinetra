@@ -95,6 +95,17 @@ jobs:
           Copy-Item packaging/windows/README-portable.txt "$dir/README.txt"
           Compress-Archive -Path $dir -DestinationPath "target/release/bundle/Trinetra_${version}_x64-portable.zip" -Force
           Get-ChildItem target/release/bundle/*.zip
+      - name: Single instance (installed app, Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(180000)) { throw "installer timed out" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/test/single-instance.ps1
+          if ($LASTEXITCODE -ne 0) { throw "single-instance test failed" }
+          Get-Process trinetra -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Launch the app and take a screenshot (Linux, macOS)
         if: runner.os != 'Windows' && !matrix.target
         timeout-minutes: 5
@@ -290,10 +301,18 @@ jobs:
             xwininfo -root -tree | grep -iE "trinetra|[0-9]+x[0-9]+\+" | head -20
             import -window root screenshot-installed.png
             sudo gdb -batch -p $pid -ex "thread apply all bt 8" 2>/dev/null | grep -E "^Thread|^#" | head -80
+            # single instance: further launches hand over to the running one and exit
+            for i in 1 2 3; do trinetra >> app.log 2>&1 & done
+            sleep 10
+            n=$(pgrep -x -c trinetra || true)
+            echo "trinetra processes after 3 more launches: $n"
+            test -f ~/.local/share/app.trinetra.desktop/writer.lock && echo "writer lock present"
+            echo "$n" > instances.txt
             kill $pid
             tail -30 app.log'
           SH
           sg trinetra-capture -c "xvfb-run -a -s '-screen 0 1280x800x24' sh shot.sh" || true
+          test "$(cat instances.txt)" = 1 || { echo "expected one Trinetra process"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: linux-installed-screenshot

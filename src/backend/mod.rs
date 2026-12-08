@@ -378,6 +378,30 @@ pub struct Monitor {
     browser_error: Option<String>,
 }
 
+/// Held for the life of the process by the instance that writes the databases.
+static WRITER_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Takes the exclusive writer lock of `dir` (a lock on `writer.lock`, released by the OS when the
+/// file is closed or the process ends: never stale after a crash).
+///
+/// # Errors
+/// When another process holds it, or the file can't be opened.
+pub fn acquire_writer_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err("another Trinetra process is already recording".into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+    }
+}
+
 /// Releases what must not outlive the app: on Linux, the privileged capture helpers. Call it
 /// when the app is about to exit; capture stops.
 pub fn shutdown() {
@@ -391,6 +415,23 @@ impl Monitor {
     #[must_use]
     pub fn start(data_dir: Option<PathBuf>) -> Self {
         diag::init(data_dir.clone());
+        // One writer per data folder: only the process holding the writer lock saves history and
+        // bandwidth accounting. The app is single-instance; this also covers a second process
+        // that gets past that (another build, a race), which would otherwise count every byte
+        // twice. The OS releases the lock when the process ends, even after a crash.
+        let (data_dir, writer_error) = match data_dir {
+            Some(dir) => match acquire_writer_lock(&dir) {
+                Ok(lock) => {
+                    let _ = WRITER_LOCK.set(lock);
+                    (Some(dir), None)
+                }
+                Err(e) => {
+                    diag::event(&format!("not saving history or bandwidth: {e}"));
+                    (None, Some(format!("History and bandwidth aren't saved by this window: {e}")))
+                }
+            },
+            None => (None, None),
+        };
         packets::init(data_dir.clone());
         // interface byte counters: independent of capture, its own thread and database
         accounting::start(data_dir.clone());
@@ -399,7 +440,7 @@ impl Monitor {
                 Ok(h) => (h, None),
                 Err(e) => (history::History::default(), Some(format!("History isn't saved: {e}"))),
             },
-            None => (history::History::default(), None),
+            None => (history::History::default(), writer_error),
         };
         let paused = Arc::new(AtomicBool::new(false));
         let browser: Arc<Mutex<browser::BrowserActivity>> = Arc::default();
@@ -1482,5 +1523,18 @@ mod monitor_live {
             println!("capture helpers left after shutdown: {}", helpers.len());
             assert!(helpers.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod writer_lock_tests {
+    #[test]
+    fn only_one_writer_per_data_folder_and_the_lock_is_released_on_close() {
+        let dir = std::env::temp_dir().join(format!("trinetra-writer-lock-{}", std::process::id()));
+        let first = super::acquire_writer_lock(&dir).expect("first writer");
+        assert!(super::acquire_writer_lock(&dir).is_err(), "a second writer is refused");
+        drop(first); // process exit or crash closes the file the same way
+        assert!(super::acquire_writer_lock(&dir).is_ok(), "no stale lock after the holder is gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

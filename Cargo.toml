@@ -1,6 +1,6 @@
 [package]
 name = "sniffnet"
-version = "0.3.0-rc.3"
+version = "0.3.0-rc.4"
 description = "Network capture and attribution engine of Trinetra (based on Sniffnet)"
 readme = "README.md"
 keywords = ["filter", "network", "packet", "sniffer", "gui"]

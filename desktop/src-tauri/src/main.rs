@@ -126,6 +126,11 @@ fn app_icon(monitor: tauri::State<'_, Monitor>, key: String) -> Option<String> {
     Some(format!("data:{};base64,{data}", icon.mime))
 }
 
+/// Logs a lifecycle problem to the diagnostics log.
+pub(crate) fn trinetra_core_diag(what: &str) {
+    trinetra_core::backend::diag::event(what);
+}
+
 /// Responsiveness reports from the web pages (event-loop stalls, IPC calls still pending).
 /// Async, so it never waits for the main thread itself. Bounded: text is truncated.
 #[tauri::command]
@@ -250,6 +255,15 @@ fn main() {
     #[cfg(windows)]
     add_npcap_to_dll_path();
     tauri::Builder::default()
+        // must be the first plugin: a second launch hands over to the running instance and exits
+        // before creating windows, a tray icon, capture or database writers of its own
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // a login-time start while Trinetra already runs changes nothing; any other launch
+            // (Start menu, taskbar, desktop, Dock, launcher) brings the existing window forward
+            if !args.iter().any(|a| a == "--background") {
+                glance::reopen_main(app);
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
@@ -267,6 +281,7 @@ fn main() {
             {
                 let _ = w.destroy();
             }
+            glance::mark_started(app.handle());
             start_heartbeat(app.handle().clone());
             remove_companion_registration(app.handle());
             Ok(())

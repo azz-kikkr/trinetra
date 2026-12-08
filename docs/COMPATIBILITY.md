@@ -1,6 +1,6 @@
-# Platform compatibility (v0.3.0-rc.3)
+# Platform compatibility (v0.3.0-rc.4)
 
-> v0.3.0-rc.3 is a release candidate. The capture, attribution and browser rows below were
+> v0.3.0-rc.4 is a release candidate. The capture, attribution and browser rows below were
 > validated on v0.2.0 and are carried over until the consolidated v0.3 validation; new v0.3
 > features are listed under [Trinetra Glance](#trinetra-glance) and are **not validated** until
 > stated otherwise.
@@ -79,6 +79,14 @@ segments before capture.
 | Overhead | 1.16 s CPU per minute for the whole backend in the tray, 43 MiB (unchanged from before accounting); database about 0.6 MB after the tests | Not measured | Not measured |
 
 ## Trinetra Glance
+
+**Single instance.** Opening Trinetra again brings the running instance's window forward, or
+recreates it if it was closed to the tray. It never starts a second copy. Only one process per
+user records history and bandwidth: the instance holding an OS lock on `writer.lock` in the data
+folder, which the OS releases on exit or crash. Windows was validated on the founder's laptop and
+runs in CI: 20 relaunches, 5 simultaneous cold starts, close and minimize then relaunch, a login
+start while running, crash-stop and Quit then relaunch. Linux has a CI check with 3 relaunches of
+the installed DEB. macOS is compiled only.
 
 Tray / menu-bar graph, flyout, pinned widget, HUD, global hotkey and close-to-tray. All use
 standard window mechanisms only (frameless, always-on-top, skip-taskbar windows; the OS tray

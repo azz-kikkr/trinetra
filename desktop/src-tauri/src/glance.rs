@@ -75,6 +75,12 @@ struct Glance {
     tray_available: AtomicBool,
     tray_note: Mutex<Option<String>>,
     quitting: AtomicBool,
+    /// Startup finished (the main window, if any, exists): reopen requests can be served
+    started: AtomicBool,
+    /// A launch was redirected here before startup finished
+    reopen_pending: AtomicBool,
+    /// Serializes opening the main window: concurrent redirected launches must not each build one
+    opening_main: Mutex<()>,
     /// Closing the flyout on blur and the tray click that caused the blur must not reopen it
     flyout_closed: Mutex<Option<Instant>>,
 }
@@ -121,6 +127,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tray_available: AtomicBool::new(false),
         tray_note: Mutex::new(tray_note),
         quitting: AtomicBool::new(false),
+        started: AtomicBool::new(false),
+        reopen_pending: AtomicBool::new(false),
+        opening_main: Mutex::new(()),
         flyout_closed: Mutex::new(None),
     });
 
@@ -655,7 +664,41 @@ fn watch_main(w: &WebviewWindow) {
 
 /// Shows the main window, recreating it from the configuration when it was closed, then asks it
 /// to show `section`.
+/// Another launch of Trinetra was redirected here (single instance): bring the existing main
+/// window forward, recreating it if it was closed to the tray. Built off the main thread, like
+/// every Glance window.
+pub fn reopen_main(app: &AppHandle) {
+    if let Some(g) = app.try_state::<Glance>() {
+        // still starting: the window being created serves this launch; remember it in case the
+        // start was --background (no window), and serve it once startup is done
+        if !g.started.load(Ordering::Acquire) {
+            g.reopen_pending.store(true, Ordering::Release);
+            if !g.started.load(Ordering::Acquire) {
+                return;
+            }
+        }
+    }
+    off_main(app, |app| {
+        if let Err(e) = open_main(app, None) {
+            crate::trinetra_core_diag(&format!("reopening the main window failed: {e}"));
+        }
+    });
+}
+
+/// Startup is complete (call after the main window was created or, for a login start, removed).
+/// Serves a launch that was redirected here while starting.
+pub fn mark_started(app: &AppHandle) {
+    let Some(g) = app.try_state::<Glance>() else { return };
+    g.started.store(true, Ordering::Release);
+    if g.reopen_pending.swap(false, Ordering::AcqRel) {
+        reopen_main(app);
+    }
+}
+
 fn open_main(app: &AppHandle, section: Option<&str>) -> Result<(), String> {
+    // one at a time: the check for an existing window and building one must not interleave
+    let g = app.state::<Glance>();
+    let _opening = lock(&g.opening_main);
     let section = section.map(str::to_string);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
