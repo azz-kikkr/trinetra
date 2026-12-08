@@ -61,7 +61,7 @@ jobs:
       # cross-compiled, so its tests are compiled only.
       - name: Engine and backend tests
         if: runner.os != 'Windows' && !matrix.target
-        run: cargo test -p sniffnet --lib
+        run: cargo test -p sniffnet --lib && cargo test -p trinetra-ifstats
       - name: Engine and backend tests (compile only)
         if: runner.os == 'Windows' || matrix.target
         run: cargo test -p sniffnet --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
@@ -198,6 +198,13 @@ jobs:
       - name: Packet Laboratory header mode (live, ordinary user in the group)
         timeout-minutes: 5
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture"
+      - name: Bandwidth accounting from interface counters (live, ordinary user)
+        timeout-minutes: 5
+        run: |
+          cargo run -q --release -p trinetra-ifstats --example ifstats
+          cat /proc/net/dev
+          cargo test --release -p sniffnet --lib accounting::live -- --ignored --exact accounting::live::accounting_live --nocapture
+          cat /proc/net/dev
       - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture"
       - name: Degradation without group membership (capture fails with guidance)
@@ -240,6 +247,13 @@ jobs:
       - name: Packet Laboratory header mode (live, ordinary user in access_bpf)
         timeout-minutes: 5
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture
+      - name: Bandwidth accounting from interface counters (live, ordinary user)
+        timeout-minutes: 5
+        run: |
+          cargo run -q --release -p trinetra-ifstats --example ifstats
+          netstat -ibn | head -20
+          cargo test --release -p sniffnet --lib accounting::live -- --ignored --exact accounting::live::accounting_live --nocapture
+          netstat -ibn | head -20
       - name: Field validation (TCP, UDP, throughput, loopback, history)
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
   # Installs the DEB from this run on a clean VM, checks what the package grants, and launches

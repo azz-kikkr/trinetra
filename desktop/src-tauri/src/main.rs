@@ -1,6 +1,7 @@
 //! Trinetra desktop shell: the real capture backend exposed over Tauri's in-process IPC.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cmd_acct;
 mod cmd_atlas;
 mod cmd_lab;
 mod cmd_ux;
@@ -249,6 +250,10 @@ fn main() {
     #[cfg(windows)]
     add_npcap_to_dll_path();
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--background"]),
+        ))
         .setup(|app| {
             // history database lives in the app's local data folder
             app.manage(Monitor::start(app.path().app_local_data_dir().ok()));
@@ -256,6 +261,12 @@ fn main() {
                 fit_to_work_area(&w);
             }
             glance::setup(app)?;
+            // started at login: run in the tray without opening (or keeping) a window
+            if std::env::args().any(|a| a == "--background") && glance::has_tray(app.handle())
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.destroy();
+            }
             start_heartbeat(app.handle().clone());
             remove_companion_registration(app.handle());
             Ok(())
@@ -330,12 +341,22 @@ fn main() {
             glance::glance_dismiss,
             glance::glance_fit,
             // --- end Platform ---
+            cmd_acct::acct_report,
+            cmd_acct::acct_settings,
+            cmd_acct::acct_set_enabled,
+            cmd_acct::acct_set_retention,
+            cmd_acct::acct_set_autostart,
+            cmd_acct::acct_export_csv,
         ])
         .build(tauri::generate_context!())
         .map(|app| {
             app.run(|handle, event| {
                 glance::on_run_event(handle, &event);
                 if let tauri::RunEvent::Exit = event {
+                    // save what is pending: detailed history and bandwidth accounting
+                    if let Some(m) = handle.try_state::<Monitor>() {
+                        m.flush_history();
+                    }
                     trinetra_core::backend::shutdown();
                 }
             });

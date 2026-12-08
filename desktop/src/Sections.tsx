@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import Bandwidth from "./history/Bandwidth";
 import type { HistorySnapshot, NetworkTotal, ServiceDetail, ServiceTotal, WebsiteSummary } from "./api";
 import {
   fetchBrowser,
@@ -258,11 +259,16 @@ export function History({ appName }: { appName: (id: string) => string }) {
     <>
       <header className="page-header">
         <h1 tabIndex={-1}>History</h1>
-        <p className="subtle">
-          What happened while Trinetra was running, in {h.bucketSeconds / 60}-minute periods. Saved only on
-          this computer, as totals per app, service and network — never individual connections or addresses.
-        </p>
+        <p className="subtle">Saved only on this computer.</p>
       </header>
+      <Bandwidth />
+      <section aria-labelledby="detail-title" className="acct-detail">
+      <h2 id="detail-title" className="acct-title">Detailed history (packet capture)</h2>
+      <p className="subtle">
+        Which apps, services and networks used the traffic Trinetra captured while it was running, in{" "}
+        {h.bucketSeconds / 60}-minute periods — totals only, never individual connections or addresses. Measured
+        differently from the bandwidth above, so the two aren’t added together.
+      </p>
       <label className="setting">
         Keep history for{" "}
         <select
@@ -324,6 +330,7 @@ export function History({ appName }: { appName: (id: string) => string }) {
           ))}
         </ul>
       )}
+      </section>
     </>
   );
 }

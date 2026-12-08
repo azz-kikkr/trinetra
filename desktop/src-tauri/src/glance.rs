@@ -164,6 +164,12 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Whether a tray / menu-bar icon exists (closing the window then keeps Trinetra running).
+#[must_use]
+pub fn has_tray(app: &AppHandle) -> bool {
+    app.try_state::<Glance>().is_some_and(|g| g.tray_available.load(Ordering::Relaxed))
+}
+
 /// Hook for `App::run`: keeps the app alive in the tray when its last window closes, and
 /// saves settings on the way out.
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {

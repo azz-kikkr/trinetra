@@ -654,3 +654,30 @@ html.hud-root, html.hud-root body, html.hud-root #root { background: transparent
   .metro-line { forced-color-adjust: auto; }
   .hud { border: 1px solid CanvasText; }
 }
+
+/* ---------- History: bandwidth accounting (interface counters) ---------- */
+.acct, .acct-detail { display: flex; flex-direction: column; gap: 12px; }
+.acct-detail { margin-top: 36px; }
+.acct-title { font-family: var(--display); font-size: 18px; font-weight: 600; }
+.acct-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.acct-iface select, .acct-dates input, .acct-settings select {
+  font: inherit; font-size: 12.5px; color: var(--text); background: var(--navy-raised);
+  border: 1px solid var(--divider); border-radius: 7px; padding: 4px 8px; color-scheme: dark;
+}
+.acct-figures { display: flex; flex-wrap: wrap; gap: 14px 36px; }
+.acct-figures > div { display: flex; flex-direction: column; gap: 1px; }
+.acct-figure { font-family: var(--display); font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.acct-figure.small { font-size: 18px; }
+.acct-chart { margin: 0; }
+.acct-chart svg { display: block; width: 100%; height: 120px; border-bottom: 1px solid var(--divider); }
+.acct-measured { fill: var(--glacier); }
+.acct-hatch { fill: var(--glacier); opacity: 0.55; }
+.acct-none { fill: var(--slate); }
+.acct-chart figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; }
+.acct-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-left: 8px; }
+.acct-key.measured { background: var(--glacier); }
+.acct-key.recovered { background: repeating-linear-gradient(45deg, var(--glacier) 0 2px, transparent 2px 4px); }
+.acct-key.none { background: var(--slate); height: 3px; }
+.acct-actions { display: flex; gap: 12px; align-items: baseline; }
+.acct-settings summary { cursor: pointer; color: var(--text-2); font-size: 12.5px; }
+.acct-settings[open] { display: flex; flex-direction: column; gap: 8px; }

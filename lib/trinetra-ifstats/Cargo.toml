@@ -1,0 +1,21 @@
+[package]
+name = "trinetra-ifstats"
+version = "0.1.0"
+description = "Operating-system network interface byte counters (Windows GetIfTable2, Linux sysfs, macOS NET_RT_IFLIST2)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# This crate holds the only FFI the accounting collector needs, so the main crate can keep
+# `unsafe_code = "forbid"`. Every unsafe block is commented with its invariant.
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_SystemInformation",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

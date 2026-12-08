@@ -51,6 +51,7 @@ workspace = true
 [dependencies]
 
 sniffnet-packet-parser = { path = "lib/sniffnet-packet-parser", version = "0.2.1" }
+trinetra-ifstats = { path = "lib/trinetra-ifstats" }
 
 pcap.workspace = true
 etherparse.workspace = true
@@ -124,7 +125,7 @@ winresource = "0.1.34"
 #═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 [workspace]
-members = [".", "lib/sniffnet-packet-parser", "desktop/src-tauri", "browser/native-host", "capture-helper", "linux-ebpf"]
+members = [".", "lib/sniffnet-packet-parser", "lib/trinetra-ifstats", "desktop/src-tauri", "browser/native-host", "capture-helper", "linux-ebpf"]
 default-members = [".", "lib/sniffnet-packet-parser"]
 
 #───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

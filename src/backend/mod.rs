@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod accounting;
 pub mod activity;
 pub mod atlas;
 pub mod browser;
@@ -380,6 +381,7 @@ pub struct Monitor {
 /// Releases what must not outlive the app: on Linux, the privileged capture helpers. Call it
 /// when the app is about to exit; capture stops.
 pub fn shutdown() {
+    accounting::shutdown();
     #[cfg(target_os = "linux")]
     crate::networking::capture_helper::stop_all();
 }
@@ -390,6 +392,8 @@ impl Monitor {
     pub fn start(data_dir: Option<PathBuf>) -> Self {
         diag::init(data_dir.clone());
         packets::init(data_dir.clone());
+        // interface byte counters: independent of capture, its own thread and database
+        accounting::start(data_dir.clone());
         let (history, history_error) = match data_dir.map(|d| d.join("history.sqlite")) {
             Some(path) => match history::History::open(&path, unix_now()) {
                 Ok(h) => (h, None),
@@ -476,6 +480,12 @@ impl Monitor {
             }
         }
         snapshot
+    }
+
+    /// Writes the open history bucket now (call before the app exits; otherwise up to a minute
+    /// of detailed history would be lost).
+    pub fn flush_history(&self) {
+        self.lock().history.flush(unix_now(), true);
     }
 
     /// The monitor-state lock, timed: slow waits and long holds go to the diagnostics log.
