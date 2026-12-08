@@ -75,10 +75,6 @@ struct Glance {
     tray_available: AtomicBool,
     tray_note: Mutex<Option<String>>,
     quitting: AtomicBool,
-    /// Startup finished (the main window, if any, exists): reopen requests can be served
-    started: AtomicBool,
-    /// A launch was redirected here before startup finished
-    reopen_pending: AtomicBool,
     /// Serializes opening the main window: concurrent redirected launches must not each build one
     opening_main: Mutex<()>,
     /// Closing the flyout on blur and the tray click that caused the blur must not reopen it
@@ -127,8 +123,6 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tray_available: AtomicBool::new(false),
         tray_note: Mutex::new(tray_note),
         quitting: AtomicBool::new(false),
-        started: AtomicBool::new(false),
-        reopen_pending: AtomicBool::new(false),
         opening_main: Mutex::new(()),
         flyout_closed: Mutex::new(None),
     });
@@ -195,7 +189,8 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => {
-            let _ = open_main(app, None);
+            // never on the main thread: open_main holds a lock while it waits for the main thread
+            reopen_main(app);
         }
         _ => {}
     }
@@ -668,14 +663,14 @@ fn watch_main(w: &WebviewWindow) {
 /// window forward, recreating it if it was closed to the tray. Built off the main thread, like
 /// every Glance window.
 pub fn reopen_main(app: &AppHandle) {
-    if let Some(g) = app.try_state::<Glance>() {
-        // still starting: the window being created serves this launch; remember it in case the
-        // start was --background (no window), and serve it once startup is done
-        if !g.started.load(Ordering::Acquire) {
-            g.reopen_pending.store(true, Ordering::Release);
-            if !g.started.load(Ordering::Acquire) {
-                return;
-            }
+    // Still starting (Glance state may not exist yet): remember the request and let
+    // mark_started serve it. SeqCst on both flags: each side stores one flag and then reads the
+    // other, and only sequential consistency guarantees that at least one side sees the other's
+    // store, so the request is never lost. Serving it twice is harmless (open_main is idempotent).
+    if !STARTED.load(Ordering::SeqCst) {
+        REOPEN_PENDING.store(true, Ordering::SeqCst);
+        if !STARTED.load(Ordering::SeqCst) {
+            return;
         }
     }
     off_main(app, |app| {
@@ -688,15 +683,21 @@ pub fn reopen_main(app: &AppHandle) {
 /// Startup is complete (call after the main window was created or, for a login start, removed).
 /// Serves a launch that was redirected here while starting.
 pub fn mark_started(app: &AppHandle) {
-    let Some(g) = app.try_state::<Glance>() else { return };
-    g.started.store(true, Ordering::Release);
-    if g.reopen_pending.swap(false, Ordering::AcqRel) {
+    STARTED.store(true, Ordering::SeqCst);
+    if REOPEN_PENDING.swap(false, Ordering::SeqCst) {
         reopen_main(app);
     }
 }
 
+/// Startup finished: the Glance state exists and the main window was created or, for a login
+/// start, removed.
+static STARTED: AtomicBool = AtomicBool::new(false);
+/// A launch was redirected to this process before startup finished.
+static REOPEN_PENDING: AtomicBool = AtomicBool::new(false);
+
 fn open_main(app: &AppHandle, section: Option<&str>) -> Result<(), String> {
     // one at a time: the check for an existing window and building one must not interleave
+    // Callers must not be on the main thread (building or showing a window waits for it).
     let g = app.state::<Glance>();
     let _opening = lock(&g.opening_main);
     let section = section.map(str::to_string);
