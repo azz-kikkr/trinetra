@@ -47,11 +47,20 @@ function Inventory {
 }
 function WaitFor($cond, $secs) { $end = (Get-Date).AddSeconds($secs); while ((Get-Date) -lt $end) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 250 }; return $false }
 # hard stop (like a crash): also proves no stale lock remains
+function WebViews { @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*app.trinetra.desktop*' }) }
 function Quit {
   Procs | Stop-Process -Force -ErrorAction SilentlyContinue
   WaitFor { (Procs).Count -eq 0 } 15 | Out-Null
+  # WebView2 outlives a killed host for a few seconds; a new instance started meanwhile joins that
+  # browser (and its arguments), so wait until it is gone
+  if (-not (WaitFor { (WebViews).Count -eq 0 } 30)) { "  note: $((WebViews).Count) WebView2 process(es) still running 30 s after the stop" }
 }
-function WriterLocked { try { $f = [IO.File]::Open((Join-Path $data 'writer.lock'), 'Open', 'ReadWrite', 'None'); $f.Close(); $false } catch { $true } }
+# Read through a shared handle: refused (lock violation) while the writer holds its byte-range
+# lock. Takes nothing itself, so it can't make the app's own open or lock fail.
+function WriterLocked {
+  try { $f = [IO.File]::Open((Join-Path $data 'writer.lock'), 'Open', 'Read', 'ReadWrite, Delete') } catch { return $false }
+  try { $b = New-Object byte[] 1; [void]$f.Read($b, 0, 1); $false } catch { $true } finally { $f.Close() }
+}
 
 "A. cold start"
 Quit
@@ -134,7 +143,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
 WaitFor { (MainWindows).Count -eq 1 } 30 | Out-Null
 # the page must be reachable over DevTools before the Quit command can be sent
 $reachable = WaitFor { try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9333/json -TimeoutSec 2).Content -match 'tauri.localhost/"' } catch { $false } } 45
-$wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*app.trinetra.desktop*' })
+$wv = WebViews
 if (-not $reachable) {
   "  DevTools not reachable: $($wv.Count) WebView2 process(es) for Trinetra, $(@($wv | Where-Object { $_.CommandLine -like '*remote-debugging-port=9333*' }).Count) with the debugging port"
 }
@@ -155,8 +164,8 @@ Quit
 Start-Process $exe
 Check (WaitFor { (MainWindows).Count -eq 1 } 30) "relaunch after Quit works"
 
-"J. shell launches: Start menu / desktop shortcuts through Explorer (as a click or a pinned"
-"   taskbar shortcut launches them) and the login-start command line, window open/closed/minimized"
+"J. shell launches: Start menu / desktop shortcuts via ShellExecute (what a click or a pinned"
+"   taskbar shortcut does) and the login-start command line, window open/closed/minimized"
 $links = @("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Trinetra.lnk", "$env:USERPROFILE\Desktop\Trinetra.lnk", "$env:PUBLIC\Desktop\Trinetra.lnk") | Where-Object { Test-Path $_ }
 Check ($links.Count -ge 1) "the installer created a Start menu shortcut ($($links.Count) shortcut(s) found)"
 $pid0 = (Procs)[0].Id
@@ -166,7 +175,7 @@ foreach ($state in 'open', 'closed', 'minimized') {
     $round++
     if ($state -eq 'closed') { foreach ($h in (MainWindows)) { [WA]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; WaitFor { (MainWindows).Count -eq 0 } 15 | Out-Null }
     if ($state -eq 'minimized') { foreach ($h in (MainWindows)) { [W3.U]::ShowWindow($h, 6) | Out-Null } }
-    Start-Process explorer.exe -ArgumentList "`"$l`""
+    Start-Process $l  # ShellExecute on the shortcut, as the shell does for a click
     $ok = WaitFor { $w = MainWindows; $w.Count -eq 1 -and -not [W3.U]::IsIconic($w[0]) } 20
     Check ($ok -and (Procs).Count -eq 1 -and (Procs)[0].Id -eq $pid0) "$state window + $(Split-Path (Split-Path $l) -Leaf)\$(Split-Path $l -Leaf): one process, one restored window"
   }

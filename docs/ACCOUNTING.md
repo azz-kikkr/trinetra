@@ -71,6 +71,29 @@ starts it in the tray for your account only, using:
 No system service is installed. Recording can be switched off; nothing is counted while it is off,
 or afterwards.
 
+Only one Trinetra runs per user: opening it again brings the running one forward. Only the
+process that holds the data folder's `writer.lock` records. Uninstalling removes the
+start-at-login entry; upgrading keeps it.
+
+Coverage (*measured* time) is stored only for interfaces that have carried traffic since the
+system started. Adapters that never carry any (WAN miniports, Teredo and similar) add no rows.
+An interface that has carried traffic keeps a coverage row while it is idle, so an idle hour
+shows as measured zero, not *not recorded*. Old rows are removed by the retention settings above.
+
+### Known issue in rc.3: two instances could record at once
+rc.3 started a second complete copy every time it was opened again. While two copies ran, both
+recorded, so some traffic in those 5-minute periods was counted twice. The double count also
+reaches the hour, day and month containing them. rc.4 fixes this (one instance, one writer).
+Trinetra doesn't change recorded data, so these periods stay as they were. To find them, look
+for 5-minute periods with more than 300 measured seconds:
+
+```sql
+SELECT datetime(start, 'unixepoch', 'localtime'), series, value
+FROM rollup WHERE tier = 0 AND metric = 'measured_s' AND value > 300;
+```
+
+Run it on a copy of `accounting.sqlite` (in the app's data folder) with Trinetra closed.
+
 ## Privacy
 Only byte totals per interface are stored. No addresses, sites or app names are recorded, and
 nothing leaves the computer.

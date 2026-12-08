@@ -382,23 +382,37 @@ pub struct Monitor {
 static WRITER_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
 /// Takes the exclusive writer lock of `dir` (a lock on `writer.lock`, released by the OS when the
-/// file is closed or the process ends: never stale after a crash).
+/// file is closed or the process ends: never stale after a crash). Retries for up to 5 s: a
+/// previous instance may still be exiting, and on Windows another program (antivirus, backup,
+/// indexer) can hold the file open for a moment, which must not disable recording for a session.
 ///
 /// # Errors
-/// When another process holds it, or the file can't be opened.
+/// When another process holds it, or the file can't be opened, for the whole retry period.
 pub fn acquire_writer_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    acquire_writer_lock_within(dir, Duration::from_secs(5))
+}
+
+fn acquire_writer_lock_within(dir: &std::path::Path, patience: Duration) -> Result<std::fs::File, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join("writer.lock"))
-        .map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err("another Trinetra process is already recording".into()),
-        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+    let deadline = Instant::now() + patience;
+    loop {
+        let attempt = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("writer.lock"))
+            .map_err(|e| e.to_string())
+            .and_then(|f| match f.try_lock() {
+                Ok(()) => Ok(f),
+                Err(std::fs::TryLockError::WouldBlock) => Err("another Trinetra process is already recording".into()),
+                Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+            });
+        match attempt {
+            Ok(f) => return Ok(f),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
     }
 }
 
@@ -1528,13 +1542,30 @@ mod monitor_live {
 
 #[cfg(test)]
 mod writer_lock_tests {
+    use std::time::Duration;
+
     #[test]
     fn only_one_writer_per_data_folder_and_the_lock_is_released_on_close() {
         let dir = std::env::temp_dir().join(format!("trinetra-writer-lock-{}", std::process::id()));
         let first = super::acquire_writer_lock(&dir).expect("first writer");
-        assert!(super::acquire_writer_lock(&dir).is_err(), "a second writer is refused");
+        let t = std::time::Instant::now();
+        assert!(super::acquire_writer_lock_within(&dir, Duration::from_millis(300)).is_err(), "a second writer is refused");
+        assert!(t.elapsed() >= Duration::from_millis(300), "after retrying for the whole period");
         drop(first); // process exit or crash closes the file the same way
-        assert!(super::acquire_writer_lock(&dir).is_ok(), "no stale lock after the holder is gone");
+        assert!(super::acquire_writer_lock_within(&dir, Duration::ZERO).is_ok(), "no stale lock after the holder is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_held_for_a_moment_does_not_disable_recording() {
+        let dir = std::env::temp_dir().join(format!("trinetra-writer-lock-brief-{}", std::process::id()));
+        let brief = super::acquire_writer_lock(&dir).expect("brief holder");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(brief); // e.g. a previous instance finishing its exit
+        });
+        assert!(super::acquire_writer_lock_within(&dir, Duration::from_secs(5)).is_ok(), "taken once released");
+        releaser.join().expect("releaser");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
