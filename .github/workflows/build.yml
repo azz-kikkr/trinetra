@@ -203,7 +203,8 @@ jobs:
         run: |
           cargo run -q --release -p trinetra-ifstats --example ifstats
           cat /proc/net/dev
-          cargo test --release -p sniffnet --lib accounting::live -- --ignored --exact accounting::live::accounting_live --nocapture
+          cargo test --release -p sniffnet --lib backend::accounting::live::accounting_live -- --ignored --exact --nocapture 2>&1 | tee acct-live.log
+          grep -q "test result: ok. 1 passed" acct-live.log
           cat /proc/net/dev
       - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture"
@@ -252,7 +253,8 @@ jobs:
         run: |
           cargo run -q --release -p trinetra-ifstats --example ifstats
           netstat -ibn | head -20
-          cargo test --release -p sniffnet --lib accounting::live -- --ignored --exact accounting::live::accounting_live --nocapture
+          cargo test --release -p sniffnet --lib backend::accounting::live::accounting_live -- --ignored --exact --nocapture 2>&1 | tee acct-live.log
+          grep -q "test result: ok. 1 passed" acct-live.log
           netstat -ibn | head -20
       - name: Field validation (TCP, UDP, throughput, loopback, history)
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture

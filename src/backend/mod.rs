@@ -1099,7 +1099,18 @@ fn run(state: &Mutex<State>) {
 /// Same order of operations as the Iced UI's tick handling.
 fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
     diag::note_tick();
+    // phase timings, logged only when the whole tick is slow (it runs under the monitor lock)
+    let t0 = Instant::now();
+    let mut phases: [(&str, u128); 5] = [("hosts", 0), ("process lookup", 0), ("refresh", 0), ("history", 0), ("flush", 0)];
+    let mut mark = {
+        let mut last = Instant::now();
+        move |phases: &mut [(&str, u128); 5], i: usize| {
+            phases[i].1 = last.elapsed().as_millis();
+            last = Instant::now();
+        }
+    };
     add_hosts(s, hosts);
+    mark(&mut phases, 0);
     let State {
         info_traffic,
         program_lookup,
@@ -1111,6 +1122,7 @@ fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
             pl.update(res, &mut info_traffic.map);
         }
     }
+    mark(&mut phases, 1);
     s.last_interval = msg.tot_data_info;
     let b = Bandwidth::from_data(&msg.tot_data_info);
     s.timeline.push_back([b.total_in, b.total_out]);
@@ -1122,8 +1134,20 @@ fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
         pl.reconcile(&mut s.info_traffic.map);
         pl.take_new_processes();
     }
+    mark(&mut phases, 2);
     record_history(s, &msg);
+    mark(&mut phases, 3);
     s.history.flush(unix_now(), false);
+    mark(&mut phases, 4);
+    if t0.elapsed() >= diag::SLOW {
+        let detail: Vec<String> = phases.iter().map(|(n, ms)| format!("{n} {ms} ms")).collect();
+        diag::event(&format!(
+            "slow capture tick {} ms ({} connections): {}",
+            t0.elapsed().as_millis(),
+            s.info_traffic.map.len(),
+            detail.join(", ")
+        ));
+    }
     // bound memory: idle connections live on only as history aggregates
     s.info_traffic
         .map

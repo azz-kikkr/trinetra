@@ -68,6 +68,7 @@ pub fn boot_time() -> Option<u64> {
     imp::boot_time()
 }
 
+#[cfg(windows)]
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -164,6 +165,15 @@ mod imp {
         // PPP (512)
         if dir.join("tun_flags").exists() || matches!(arphrd, 65534 | 768 | 776 | 778 | 512 | 823) {
             return Kind::Tunnel;
+        }
+        // enslaved to a physical interface (e.g. an accelerated-networking VF under Hyper-V's
+        // netvsc): its traffic is also in the master's counters, so it must not be added again.
+        // Members of bonds and bridges are unaffected: those masters have no backing device.
+        if let Ok(master) = fs::read_link(dir.join("master"))
+            && let Some(m) = master.file_name()
+            && Path::new("/sys/class/net").join(m).join("device").exists()
+        {
+            return Kind::Virtual;
         }
         // a backing device (PCI, USB, SDIO...) means hardware; bridges, veth, docker have none
         if dir.join("device").exists() {
