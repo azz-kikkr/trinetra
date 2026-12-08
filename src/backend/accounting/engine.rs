@@ -126,7 +126,9 @@ pub fn step(prev: Option<&CounterState>, cur: &Reading, interval: u64, mono_elap
         let tx = if cur.instance != p.instance || cur.tx < p.tx { cur.tx } else { cur.tx - p.tx };
         (rx, tx, from, Cause::Reset)
     } else {
-        let gap = cur.at.saturating_sub(from) > interval.saturating_mul(GAP_FACTOR).max(1);
+        // measured only between two samples of this same running collector: a previous sample
+        // from an earlier run (no monotonic reading) means nothing sampled the span in between
+        let gap = mono_elapsed.is_none() || cur.at.saturating_sub(from) > interval.saturating_mul(GAP_FACTOR).max(1);
         (cur.rx - p.rx, cur.tx - p.tx, from, if gap { Cause::Gap } else { Cause::None })
     };
     let to = cur.at.max(from + 1);
@@ -195,6 +197,13 @@ mod tests {
         let d = delta(step(Some(&st(1_000, 2_000, B + 100)), &rd(901_000, 52_000, B + 3_700), 15, None));
         assert_eq!((d.rx, d.tx, d.from, d.to), (900_000, 50_000, B + 100, B + 3_700));
         assert_eq!((d.origin, d.cause), (Origin::Recovered, Cause::Gap));
+    }
+
+    #[test]
+    fn a_short_restart_is_recovered_not_measured() {
+        // quit and relaunched 25 s later: the previous sample came from the earlier run
+        let d = delta(step(Some(&st(1_000, 2_000, B + 100)), &rd(20_001_000, 2_500, B + 125), 15, None));
+        assert_eq!((d.rx, d.origin, d.cause), (20_000_000, Origin::Recovered, Cause::Gap));
     }
 
     #[test]
