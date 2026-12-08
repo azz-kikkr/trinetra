@@ -1,6 +1,6 @@
 [package]
 name = "trinetra"
-version = "0.3.0-rc.2"
+version = "0.3.0-rc.3"
 description = "Trinetra desktop presentation layer (Tauri)"
 edition = "2024"
 license = "MIT"

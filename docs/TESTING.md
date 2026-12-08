@@ -1,4 +1,4 @@
-# Live-testing checklist (v0.3.0-rc.2)
+# Live-testing checklist (v0.3.0-rc.3)
 
 About 20 minutes. Please report results in a
 [test report](https://github.com/azz-kikkr/trinetra/issues/new?template=test_report.yml).

@@ -1,6 +1,6 @@
-# Platform compatibility (v0.3.0-rc.2)
+# Platform compatibility (v0.3.0-rc.3)
 
-> v0.3.0-rc.2 is a release candidate. The capture, attribution and browser rows below were
+> v0.3.0-rc.3 is a release candidate. The capture, attribution and browser rows below were
 > validated on v0.2.0 and are carried over until the consolidated v0.3 validation; new v0.3
 > features are listed under [Trinetra Glance](#trinetra-glance) and are **not validated** until
 > stated otherwise.
@@ -66,6 +66,17 @@ Packets 28% (each mostly the web view), closed to the tray with the HUD 2.8%. Ca
 drops: 0 during the tests. With whole-frame capture (snapshot length 65535, needed for packet
 evidence) a 10 MB download showed frames above the MTU: Windows receive offload coalesces
 segments before capture.
+
+## Bandwidth accounting (interface counters)
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Counter source | `GetIfTable2`, 64-bit; NDIS filter rows skipped | `/sys/class/net/*/statistics`; slaves of a physical master (e.g. Hyper-V VF) excluded | `NET_RT_IFLIST2` `if_data64` |
+| End-to-end live test (collector → store → report vs independent counter readings) | Validated on the founder's laptop: report equal to the counter delta to the byte (20.5 MB run) | CI VM: see the rc.3 release notes | CI VM: see the rc.3 release notes |
+| Restart recovery | Validated: 20 MB downloaded while closed recovered as 20,154,144 B (OS: 20,117,634 B quit→relaunch, 20,380,073 B quit→first sample) | Unit-tested only | Unit-tested only |
+| Reboot, sleep, clock change, counter reset | Unit-tested (engine), not exercised on a machine | Same | Same |
+| Start at login | Implemented (per-user Run entry); not exercised across a real login | Implemented (XDG autostart); not exercised | Implemented (LaunchAgent); not exercised |
+| Overhead | 1.16 s CPU per minute for the whole backend in the tray, 43 MiB (unchanged from before accounting); database about 0.6 MB after the tests | Not measured | Not measured |
 
 ## Trinetra Glance
 

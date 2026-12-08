@@ -21,6 +21,9 @@ no advertising, and it sends nothing about your traffic to the project or to any
   - Windows: `%LOCALAPPDATA%\app.trinetra.desktop`
   - Linux: `~/.local/share/app.trinetra.desktop`
   - macOS: `~/Library/Application Support/app.trinetra.desktop`
+- **Bandwidth accounting** (`accounting.sqlite`): byte totals per network interface from the
+  system's counters, per 5 minutes, hour, day and month. No addresses, sites or app names.
+  Recording can be switched off in *History → Bandwidth → Recording settings*.
 - **Settings**: the retention period is kept in the history file; interface preferences in the
   app's local web storage on this computer.
 - Live connection details are kept in memory only while the app runs.

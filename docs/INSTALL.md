@@ -5,17 +5,17 @@ What each platform supports and how it was validated: [`COMPATIBILITY.md`](COMPA
 
 | Platform | Download | Status |
 |---|---|---|
-| Windows 10/11 x64 | `Trinetra_0.3.0-rc.2_x64-setup.exe`, portable `Trinetra_0.3.0-rc.2_x64-portable.zip` | Stable (v0.2); RC validated on one laptop |
-| Linux x64 (Ubuntu 24.04 and similar) | `Trinetra_0.3.0-rc.2_amd64.deb`, `Trinetra_0.3.0-rc.2_amd64.AppImage` | Beta: collectors validated on a real machine; desktop session not yet tested |
-| macOS 12+ | `Trinetra_0.3.0-rc.2_aarch64.dmg` (Apple Silicon), `Trinetra_0.3.0-rc.2_x64.dmg` (Intel) | Experimental: CI virtual machines only (Intel build not launched); not signed or notarized |
+| Windows 10/11 x64 | `Trinetra_0.3.0-rc.3_x64-setup.exe`, portable `Trinetra_0.3.0-rc.3_x64-portable.zip` | Stable (v0.2); RC validated on one laptop |
+| Linux x64 (Ubuntu 24.04 and similar) | `Trinetra_0.3.0-rc.3_amd64.deb`, `Trinetra_0.3.0-rc.3_amd64.AppImage` | Beta: collectors validated on a real machine; desktop session not yet tested |
+| macOS 12+ | `Trinetra_0.3.0-rc.3_aarch64.dmg` (Apple Silicon), `Trinetra_0.3.0-rc.3_x64.dmg` (Intel) | Experimental: CI virtual machines only (Intel build not launched); not signed or notarized |
 
 ## Verify the download
 
 Every file is listed in `SHA256SUMS.txt` on the release page.
 
-- **Windows (PowerShell):** `Get-FileHash .\Trinetra_0.3.0-rc.2_x64-setup.exe -Algorithm SHA256`
+- **Windows (PowerShell):** `Get-FileHash .\Trinetra_0.3.0-rc.3_x64-setup.exe -Algorithm SHA256`
 - **Linux:** `sha256sum -c SHA256SUMS.txt --ignore-missing`
-- **macOS:** `shasum -a 256 Trinetra_0.3.0-rc.2_aarch64.dmg`
+- **macOS:** `shasum -a 256 Trinetra_0.3.0-rc.3_aarch64.dmg`
 
 Compare the result with the line for that file. None of the packages is code-signed.
 
@@ -23,7 +23,7 @@ Compare the result with the line for that file. None of the packages is code-sig
 
 1. Install **Npcap** from [npcap.com](https://npcap.com/#download). Trinetra cannot bundle it; the
    default options are fine. (If Wireshark is installed, you already have it.)
-2. Run `Trinetra_0.3.0-rc.2_x64-setup.exe`. It installs for your account only, into
+2. Run `Trinetra_0.3.0-rc.3_x64-setup.exe`. It installs for your account only, into
    `%LOCALAPPDATA%\Trinetra`, without administrator rights. SmartScreen may warn that the
    publisher is unknown, because the installer is not code-signed: choose *More info → Run anyway*.
 3. Start Trinetra. A short guide checks capture.
@@ -31,7 +31,7 @@ Compare the result with the line for that file. None of the packages is code-sig
 The interface uses the Microsoft Edge WebView2 Runtime, included in Windows 11. On Windows 10
 the installer downloads it if it is missing.
 
-**Portable:** unzip `Trinetra_0.3.0-rc.2_x64-portable.zip` anywhere and run `trinetra.exe`. It
+**Portable:** unzip `Trinetra_0.3.0-rc.3_x64-portable.zip` anywhere and run `trinetra.exe`. It
 still needs Npcap, and stores its data in the same per-user folder as the installed app.
 
 **Upgrading:** run the new installer. History is kept.
@@ -47,7 +47,7 @@ history* first). If you used the retired browser companion, see
 
 ## Linux (x64)
 
-1. `sudo apt install ./Trinetra_0.3.0-rc.2_amd64.deb`
+1. `sudo apt install ./Trinetra_0.3.0-rc.3_amd64.deb`
 2. `sudo usermod -aG trinetra-capture $USER`, then sign out and back in.
 3. Start Trinetra from the application menu. Do not run it with `sudo`: it never needs root.
 
@@ -75,7 +75,7 @@ DEB's helpers, because an AppImage cannot carry file capabilities.
 3. The app is **not signed or notarized**. Open it once, then allow it in
    *System Settings → Privacy & Security → Open Anyway*. Do not disable Gatekeeper or SIP.
 
-Intel Macs: use `Trinetra_0.3.0-rc.2_x64.dmg`. It is cross-compiled and hasn't been launched on
+Intel Macs: use `Trinetra_0.3.0-rc.3_x64.dmg`. It is cross-compiled and hasn't been launched on
 an Intel Mac yet; reports welcome.
 
 **Uninstall:** `sudo sh /Applications/Trinetra.app/Contents/Resources/capture-access.sh uninstall`,
