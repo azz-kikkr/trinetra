@@ -44,23 +44,29 @@ Some connections end before Trinetra can match them to an app.
 ## A service is shown as "inferred" or "not identified"
 
 Expected. Trinetra shows *seen in the connection* only when the name was in the traffic itself
-(TLS or QUIC server name). Names from DNS answers or the browser companion are *inferred*.
+(TLS or QUIC server name). Names from DNS answers are *inferred*.
 Encrypted DNS and Encrypted Client Hello hide names entirely; such traffic is *not identified*
-rather than guessed. The browser companion improves naming for browser traffic.
+rather than guessed.
 
-## Browser companion doesn't connect
+## "Not recording since…" or a gap after changing network or VPN
+Trinetra records the interface that carries your default route. When Wi-Fi, Ethernet or a VPN
+changes that route, it switches to the new interface within about 4 seconds, and the sidebar
+shows the gap (from, to, and why) for 30 minutes. Apps and services aren't recorded during a
+gap; interface totals in *History → Bandwidth* keep counting. Gaps are listed for the current
+session only.
 
-1. Make sure you clicked *Allow browsers to connect* in Trinetra (About → *Show the welcome
-   guide*), and that Trinetra is running.
-2. Load the extension folder that matches the browser: `chromium` for Chrome, Edge, Brave and
-   Chromium; `firefox` for Firefox.
-3. **Firefox:** temporary add-ons are removed when Firefox restarts. Load it again from
-   `about:debugging`.
-4. **Chromium browsers:** the extension ID must be `hpihkdnccobogdkjdecplgbceiolknjm` (shown on
-   the extensions page). A different ID means the folder was modified; download it again.
-5. Reports start once the extension is running. Requests made while the browser is still
-   starting may not be reported.
-6. Private and incognito windows are never reported, by design.
+Some VPN adapters can't be captured by Npcap or libpcap. Trinetra then shows "Can't capture on …"
+and retries every 5 seconds. Traffic inside the tunnel is still counted by interface totals, and
+its outer, encrypted packets are recorded on the physical interface when the VPN routes only
+some traffic.
+
+## Bindu or the planet look plain, or the planet is a flat map
+The Living Earth needs WebGL. Without it (no GPU acceleration, remote desktop, some virtual
+machines) Networks shows the flat world map with the same figures. On a software renderer the
+planet is shown but doesn't spin on its own. *Lighter drawing* (in Bindu's tools and under the
+planet) draws fewer filaments, stops the eye's rays and halves the glow; Trinetra turns it on by
+itself when frames take too long. Reduced motion in your system settings stops the spin and
+the eye's animation.
 
 ## Routing lookup or traceroute fails
 
@@ -84,6 +90,39 @@ Trinetra uses WebKitGTK. On a DEB install, `sudo apt install libwebkit2gtk-4.1-0
 missing library. Running the app under `sudo` is not supported and isn't needed. The Linux
 desktop session hasn't been widely tested yet, so please report what you see, including your
 desktop environment and whether it's Wayland or X11.
+
+## No tray icon, or closing the window quits (Glance)
+
+- **Linux:** the tray needs a StatusNotifier/AppIndicator host. KDE, Xfce, Cinnamon, MATE and
+  Ubuntu's GNOME have one; stock GNOME needs the *AppIndicator and KStatusNotifierItem Support*
+  extension. Without a tray, closing the window quits, as in earlier versions.
+- **Windows 11:** new tray icons go into the overflow area (^). Drag Trinetra's icon onto the
+  taskbar to keep it visible.
+- **The hotkey does nothing:** another app may already use it. Trinetra reports this in its
+  Glance settings; choose another shortcut. On Wayland, global hotkeys may not work.
+- The HUD and widget can't appear over exclusive-fullscreen games. Use borderless-windowed mode.
+
+## Packet Laboratory shows no packets
+
+- Nothing is kept per packet in *Everyday* mode. Switch to *Header investigation* or start a
+  *Full packet capture*. Packets from before that can't be shown.
+- A capture filter that matches nothing hides everything. Clear it.
+- If the status bar shows drops, the capture buffer or Trinetra's queue was full during a burst.
+  The counts are shown; nothing is invented to fill the gap.
+- Full capture stops by itself at its duration limit, or when free disk space falls below the
+  limit. The status bar says why.
+
+## Trinetra stops responding or stops updating
+
+Please report it. Attach `diag.log` from the data folder (paths under *Resetting history*
+below). It records only responsiveness anomalies, with no traffic data:
+
+- **"main thread unresponsive"** means every Trinetra window froze;
+- **"page event loop stalled"** means one page was busy;
+- **"IPC call … pending"** means the backend was slow to answer;
+- **"long lock hold"** means an internal lock was held for seconds;
+- **"capture delivered no update"** means capture stopped (for example after sleep or a network
+  change) while the interface stayed responsive.
 
 ## Resetting history
 

@@ -4,7 +4,6 @@
 //! Routing data (`RIPEstat`, control plane) and active measurements (TCP handshake timing,
 //! traceroute, forwarding path) run only when the user asks, and results are cached.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
@@ -14,11 +13,17 @@ use maxminddb::Reader;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::atlas::fetch::{self, Limits, TtlCache};
+use super::atlas::guard::clean_line;
 use crate::mmdb::asn::ASN_MMDB;
 
 const ROUTING_TTL: Duration = Duration::from_hours(1);
 const TRACE_TTL: Duration = Duration::from_mins(10);
 const MAX_PATHS: usize = 12;
+const CACHE_ENTRIES: usize = 64;
+/// `RIPEstat` answers for busy resources (looking glass, routing history) can be large
+const MAX_RIPESTAT: usize = 8 * 1024 * 1024;
+const RIPESTAT_TIMEOUT: Duration = Duration::from_secs(15);
 
 static ASN_DB: LazyLock<Option<Reader<&'static [u8]>>> = LazyLock::new(|| Reader::from_source(ASN_MMDB).ok());
 
@@ -80,6 +85,10 @@ pub struct Routing {
     pub paths: Vec<ObservedPath>,
     /// Why AS paths are missing, when the looking-glass query failed
     pub paths_error: Option<String>,
+    /// Whether RIPE RIS sees the resource announced at all
+    pub announced: Option<bool>,
+    /// Registry block covering the resource, e.g. "1.0.0.0/8 APNIC"
+    pub block: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -103,9 +112,11 @@ pub struct Measurement {
     pub trace_error: Option<String>,
 }
 
-static ROUTING_CACHE: LazyLock<Mutex<HashMap<IpAddr, (Instant, Routing)>>> = LazyLock::new(Mutex::default);
-type TraceCache = HashMap<(IpAddr, Option<u16>), (Instant, Measurement)>;
-static TRACE_CACHE: LazyLock<Mutex<TraceCache>> = LazyLock::new(Mutex::default);
+static ROUTING_CACHE: LazyLock<Mutex<TtlCache<String, Routing>>> =
+    LazyLock::new(|| Mutex::new(TtlCache::new(CACHE_ENTRIES, ROUTING_TTL)));
+type TraceCache = TtlCache<(IpAddr, Option<u16>), Measurement>;
+static TRACE_CACHE: LazyLock<Mutex<TraceCache>> =
+    LazyLock::new(|| Mutex::new(TtlCache::new(CACHE_ENTRIES, TRACE_TTL)));
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -119,23 +130,19 @@ async fn ripestat(
 ) -> Result<Value, String> {
     let url = reqwest::Url::parse_with_params(&format!("https://stat.ripe.net/data/{endpoint}/data.json"), query)
         .map_err(|e| e.to_string())?;
-    let v: Value = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let limits = Limits::new(timeout, MAX_RIPESTAT);
+    let body = fetch::get(client, url, "application/json", limits).await?;
+    let v: Value = serde_json::from_slice(&body).map_err(|e| format!("RIPEstat {endpoint}: unexpected answer ({e})"))?;
     Ok(v["data"].clone())
+}
+
+fn ripestat_client() -> Result<reqwest::Client, String> {
+    fetch::client(Limits::new(RIPESTAT_TIMEOUT, MAX_RIPESTAT), Some(String::from("data.json")))
 }
 
 fn text(v: &Value) -> String {
     match v {
-        Value::String(s) => s.clone(),
+        Value::String(s) => clean_line(s, 300),
         Value::Null => String::new(),
         other => other.to_string(),
     }
@@ -147,15 +154,30 @@ fn text(v: &Value) -> String {
 /// # Errors
 /// When `RIPEstat` can't be reached or answers unexpectedly.
 pub async fn routing(address: IpAddr) -> Result<Routing, String> {
-    if let Some((at, r)) = ROUTING_CACHE.lock().map_err(|e| e.to_string())?.get(&address)
-        && at.elapsed() < ROUTING_TTL
-    {
-        return Ok(r.clone());
+    if !super::atlas::guard::is_public(address) {
+        return Err("Private or special-purpose address: nothing was sent".into());
     }
-    let client = reqwest::Client::builder().build().map_err(|e| e.to_string())?;
-    let quick = Duration::from_secs(20);
-    let ip = address.to_string();
+    routing_resource(&address.to_string()).await
+}
+
+/// [`routing`] for an address or a prefix (`resource` must already be validated as public).
+///
+/// # Errors
+/// When `RIPEstat` can't be reached or answers unexpectedly.
+pub async fn routing_resource(resource: &str) -> Result<Routing, String> {
+    if let Some(r) = ROUTING_CACHE.lock().map_err(|e| e.to_string())?.get(&resource.to_string()) {
+        return Ok(r);
+    }
+    let client = ripestat_client()?;
+    let quick = RIPESTAT_TIMEOUT;
+    let ip = resource.to_string();
     let overview = ripestat(&client, "prefix-overview", &[("resource", &ip)], quick).await?;
+    let announced = overview["announced"].as_bool();
+    let block = {
+        let b = &overview["block"];
+        let t = format!("{} {}", text(&b["resource"]), text(&b["desc"]));
+        (!t.trim().is_empty()).then(|| t.trim().to_string())
+    };
     let prefix = text(&overview["resource"]);
     let origins: Vec<(u64, String)> = overview["asns"]
         .as_array()
@@ -180,7 +202,11 @@ pub async fn routing(address: IpAddr) -> Result<Routing, String> {
         });
     }
     // the looking glass is slow for busy prefixes; its failure leaves the rest usable
-    let glass = ripestat(&client, "looking-glass", &[("resource", &prefix)], Duration::from_secs(60)).await;
+    let glass = if prefix.is_empty() {
+        Err("not announced".to_string())
+    } else {
+        ripestat(&client, "looking-glass", &[("resource", &prefix)], RIPESTAT_TIMEOUT).await
+    };
     let (glass, paths_error) = match glass {
         Ok(v) => (v, None),
         Err(e) => (Value::Null, Some(e)),
@@ -211,11 +237,219 @@ pub async fn routing(address: IpAddr) -> Result<Routing, String> {
         rpki,
         paths,
         paths_error,
+        announced,
+        block,
     };
-    ROUTING_CACHE
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(address, (Instant::now(), r.clone()));
+    ROUTING_CACHE.lock().map_err(|e| e.to_string())?.insert(ip, r.clone());
+    Ok(r)
+}
+
+const MAX_HISTORY_PREFIXES: usize = 50;
+const MAX_TIMELINES: usize = 20;
+const MAX_NEIGHBOURS: usize = 200;
+const MAX_ANNOUNCED: usize = 500;
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Period {
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginHistory {
+    /// Origin AS number as announced
+    pub origin: String,
+    /// (prefix, periods during which RIS peers saw it announced by this origin)
+    pub prefixes: Vec<(String, Vec<Period>)>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingHistory {
+    pub source: &'static str,
+    pub fetched_unix: u64,
+    pub resource: String,
+    pub origins: Vec<OriginHistory>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Neighbour {
+    pub asn: u64,
+    /// "left" (upstream side in observed paths), "right" (downstream) or "uncertain"
+    pub side: String,
+    /// Number of RIS peers whose paths show the adjacency
+    pub power: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Neighbours {
+    pub source: &'static str,
+    pub fetched_unix: u64,
+    pub asn: u32,
+    pub neighbours: Vec<Neighbour>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AsRouting {
+    pub source: &'static str,
+    pub fetched_unix: u64,
+    pub asn: u32,
+    pub holder: String,
+    pub announced: Option<bool>,
+    /// Prefixes RIS currently sees originated by the AS
+    pub prefixes: Vec<String>,
+    pub truncated: bool,
+}
+
+const RIS: &str = "RIPEstat (RIPE NCC), from RIPE RIS route collectors";
+
+fn periods(v: &Value) -> Vec<Period> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_TIMELINES)
+        .map(|t| Period {
+            start: text(&t["starttime"]),
+            end: text(&t["endtime"]),
+        })
+        .collect()
+}
+
+/// Parses `RIPEstat` `routing-history` data.
+#[must_use]
+pub fn parse_routing_history(data: &Value, resource: &str) -> RoutingHistory {
+    let mut truncated = false;
+    let mut count = 0;
+    let origins = data["by_origin"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .map(|o| OriginHistory {
+            origin: text(&o["origin"]),
+            prefixes: o["prefixes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| {
+                    count += 1;
+                    if count > MAX_HISTORY_PREFIXES {
+                        truncated = true;
+                        return None;
+                    }
+                    Some((text(&p["prefix"]), periods(&p["timelines"])))
+                })
+                .collect(),
+        })
+        .collect();
+    RoutingHistory {
+        source: RIS,
+        fetched_unix: unix_now(),
+        resource: resource.to_string(),
+        origins,
+        truncated,
+    }
+}
+
+/// Origin and prefix history for an address, prefix or AS (`AS13335`) from RIS.
+/// Sends `resource` to the RIPE NCC; explicit user action only, public resources only.
+///
+/// # Errors
+/// When `RIPEstat` can't be reached or answers unexpectedly.
+pub async fn routing_history(resource: &str) -> Result<RoutingHistory, String> {
+    static CACHE: LazyLock<Mutex<TtlCache<String, RoutingHistory>>> =
+        LazyLock::new(|| Mutex::new(TtlCache::new(CACHE_ENTRIES, ROUTING_TTL)));
+    if let Some(r) = CACHE.lock().map_err(|e| e.to_string())?.get(&resource.to_string()) {
+        return Ok(r);
+    }
+    let data = ripestat(&ripestat_client()?, "routing-history", &[("resource", resource)], RIPESTAT_TIMEOUT).await?;
+    let r = parse_routing_history(&data, resource);
+    CACHE.lock().map_err(|e| e.to_string())?.insert(resource.to_string(), r.clone());
+    Ok(r)
+}
+
+/// Parses `RIPEstat` `asn-neighbours` data, strongest adjacencies first.
+#[must_use]
+pub fn parse_neighbours(data: &Value, asn: u32) -> Neighbours {
+    let mut neighbours: Vec<Neighbour> = data["neighbours"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some(Neighbour {
+                asn: n["asn"].as_u64()?,
+                side: text(&n["type"]),
+                power: n["power"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect();
+    neighbours.sort_by(|a, b| b.power.cmp(&a.power).then(a.asn.cmp(&b.asn)));
+    let truncated = neighbours.len() > MAX_NEIGHBOURS;
+    neighbours.truncate(MAX_NEIGHBOURS);
+    Neighbours {
+        source: RIS,
+        fetched_unix: unix_now(),
+        asn,
+        neighbours,
+        truncated,
+    }
+}
+
+/// AS adjacencies observed in RIS AS paths. Sends the AS number to the RIPE NCC.
+///
+/// # Errors
+/// When `RIPEstat` can't be reached or answers unexpectedly.
+pub async fn asn_neighbours(asn: u32) -> Result<Neighbours, String> {
+    static CACHE: LazyLock<Mutex<TtlCache<u32, Neighbours>>> =
+        LazyLock::new(|| Mutex::new(TtlCache::new(CACHE_ENTRIES, ROUTING_TTL)));
+    if let Some(r) = CACHE.lock().map_err(|e| e.to_string())?.get(&asn) {
+        return Ok(r);
+    }
+    let resource = format!("AS{asn}");
+    let data = ripestat(&ripestat_client()?, "asn-neighbours", &[("resource", &resource)], RIPESTAT_TIMEOUT).await?;
+    let r = parse_neighbours(&data, asn);
+    CACHE.lock().map_err(|e| e.to_string())?.insert(asn, r.clone());
+    Ok(r)
+}
+
+/// Holder and currently announced prefixes of an AS. Sends the AS number to the RIPE NCC.
+///
+/// # Errors
+/// When `RIPEstat` can't be reached or answers unexpectedly.
+pub async fn as_routing(asn: u32) -> Result<AsRouting, String> {
+    static CACHE: LazyLock<Mutex<TtlCache<u32, AsRouting>>> =
+        LazyLock::new(|| Mutex::new(TtlCache::new(CACHE_ENTRIES, ROUTING_TTL)));
+    if let Some(r) = CACHE.lock().map_err(|e| e.to_string())?.get(&asn) {
+        return Ok(r);
+    }
+    let client = ripestat_client()?;
+    let resource = format!("AS{asn}");
+    let overview = ripestat(&client, "as-overview", &[("resource", &resource)], RIPESTAT_TIMEOUT).await?;
+    let announced = ripestat(&client, "announced-prefixes", &[("resource", &resource)], RIPESTAT_TIMEOUT).await?;
+    let all: Vec<String> = announced["prefixes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| text(&p["prefix"]))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let r = AsRouting {
+        source: RIS,
+        fetched_unix: unix_now(),
+        asn,
+        holder: text(&overview["holder"]),
+        announced: overview["announced"].as_bool(),
+        truncated: all.len() > MAX_ANNOUNCED,
+        prefixes: all.into_iter().take(MAX_ANNOUNCED).collect(),
+    };
+    CACHE.lock().map_err(|e| e.to_string())?.insert(asn, r.clone());
     Ok(r)
 }
 
@@ -224,10 +458,9 @@ pub async fn routing(address: IpAddr) -> Result<Routing, String> {
 #[must_use]
 pub fn measure(address: IpAddr, port: Option<u16>) -> Measurement {
     if let Ok(cache) = TRACE_CACHE.lock()
-        && let Some((at, m)) = cache.get(&(address, port))
-        && at.elapsed() < TRACE_TTL
+        && let Some(m) = cache.get(&(address, port))
     {
-        return m.clone();
+        return m;
     }
     let handshake_ms = port.map_or_else(Vec::new, |p| {
         (0..3)
@@ -251,7 +484,7 @@ pub fn measure(address: IpAddr, port: Option<u16>) -> Measurement {
         trace_error,
     };
     if let Ok(mut cache) = TRACE_CACHE.lock() {
-        cache.insert((address, port), (Instant::now(), m.clone()));
+        cache.insert((address, port), m.clone());
     }
     m
 }
@@ -316,6 +549,23 @@ mod tests {
         let h = parse_traceroute(unix);
         assert_eq!(h[0].rtts[0], Some(0.512));
         assert_eq!(h[1].rtts, vec![None, None, None]);
+    }
+
+    #[test]
+    fn parses_ripestat_fixtures() {
+        let h: Value = serde_json::from_str(r#"{"by_origin":[{"origin":"13335","prefixes":[
+            {"prefix":"1.1.1.0/24","timelines":[{"starttime":"2018-03-28T00:00:00","endtime":"2026-12-01T00:00:00","full_peers_seeing":300}]}]}]}"#).unwrap();
+        let r = parse_routing_history(&h, "1.1.1.1");
+        assert_eq!(r.origins[0].origin, "13335");
+        assert_eq!(r.origins[0].prefixes[0].1[0].start, "2018-03-28T00:00:00");
+        let many: Vec<String> = (0..80).map(|i| format!(r#"{{"prefix":"10.{i}.0.0/16","timelines":[]}}"#)).collect();
+        let h: Value = serde_json::from_str(&format!(r#"{{"by_origin":[{{"origin":"1","prefixes":[{}]}}]}}"#, many.join(","))).unwrap();
+        let r = parse_routing_history(&h, "AS1");
+        assert!(r.truncated && r.origins[0].prefixes.len() == MAX_HISTORY_PREFIXES);
+        let n: Value = serde_json::from_str(r#"{"neighbours":[{"asn":174,"type":"left","power":10},{"asn":2914,"type":"right","power":40},{"asn":"bad"}]}"#).unwrap();
+        let r = parse_neighbours(&n, 13335);
+        assert_eq!(r.neighbours.iter().map(|x| x.asn).collect::<Vec<_>>(), [2914, 174]);
+        assert_eq!(parse_neighbours(&Value::Null, 1).neighbours, []);
     }
 
     #[test]

@@ -32,6 +32,8 @@ export interface NowSnapshot {
   apps: AppSummary[];
   services: ServiceTotal[];
   networks: NetworkTotal[];
+  /** Periods with nothing recorded since launch (newest last; `to` null while ongoing) */
+  captureGaps: CaptureGap[];
   paused: boolean;
   appNames: [string, string][];
   historyError: string | null;
@@ -177,8 +179,6 @@ export const startOfToday = () => {
   d.setHours(0, 0, 0, 0);
   return Math.floor(d.getTime() / 1000);
 };
-export const connectBrowsers = () => invoke<void>("connect_browsers");
-export const browsersConnected = () => invoke<boolean>("browsers_connected");
 export const fetchIcon = (key: string) => invoke<string | null>("app_icon", { key });
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
@@ -217,3 +217,11 @@ export const serviceLabel = (name: string) =>
   name === SHARED ? "Shared infrastructure" : name || "Not identified";
 export const networkLabel = (n: { asn: string; organisation: string }) =>
   n.asn ? `${n.organisation || "Unnamed network"} (AS${n.asn})` : "Unknown network";
+
+/** A period when capture wasn't recording: the network or VPN changed, or the interface went away. */
+export interface CaptureGap {
+  from: number;
+  to: number | null;
+  reason: string;
+  resumedOn: string | null;
+}

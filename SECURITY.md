@@ -2,7 +2,9 @@
 
 ## Supported versions
 
-Security fixes are made for the latest release only.
+Security fixes are made for the current public beta (v0.4.0-rc.1) and the latest stable release
+(v0.2.0). Known advisories and their exposure are listed in
+[docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md#security-limitations).
 
 ## Reporting a vulnerability
 
@@ -18,10 +20,13 @@ Especially relevant areas:
 
 - the Linux helpers `trinetra-capture` and `trinetra-ebpf`, which hold capabilities;
 - macOS capture access (`capture-access.sh`);
-- the browser companion, its native host, and the local socket or pipe to the app;
+- the Windows capture path through Npcap, and anything that would let the interface gain
+  privileges;
+- the on-request lookups (RDAP, WHOIS, DNS, RIPEstat, traceroute), and their guard against
+  private and special addresses;
 - parsing of untrusted packet data.
 
 ## Packages
 
-Release packages are not code-signed. Verify downloads against `SHA256SUMS.txt` on the release
+Release packages are not code-signed (the macOS app is also not notarized). Verify downloads against `SHA256SUMS.txt` on the release
 page ([how](docs/INSTALL.md#verify-the-download)).

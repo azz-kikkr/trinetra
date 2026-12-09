@@ -6,15 +6,20 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod accounting;
+pub mod activity;
+pub mod atlas;
 pub mod browser;
+pub mod diag;
 pub mod evidence;
 pub mod history;
 pub mod intel;
 pub mod names;
+pub mod packets;
 pub mod quic;
 pub mod services;
 
@@ -117,12 +122,7 @@ pub fn spawn_engine(
 /// Device carrying the default route (no packets are sent), else libpcap's default device.
 pub fn default_device() -> Option<MyDevice> {
     let devices = pcap::Device::list().unwrap_or_default();
-    let local_ip = UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("192.0.2.1:9").map(|()| s))
-        .and_then(|s| s.local_addr())
-        .ok()
-        .map(|a| a.ip());
-    local_ip
+    route_ip()
         .and_then(|ip| {
             devices
                 .iter()
@@ -212,6 +212,19 @@ pub struct NowSnapshot {
     /// Services and networks of the last hour
     pub services: Vec<history::ServiceTotal>,
     pub networks: Vec<history::NetworkTotal>,
+    /// Periods with nothing recorded since launch (newest last; `to` is None while ongoing)
+    pub capture_gaps: Vec<CaptureGap>,
+}
+
+/// A period when capture wasn't recording (the interface changed or disappeared). Interface
+/// byte counters (bandwidth accounting) keep counting through it.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureGap {
+    pub from: u64,
+    pub to: Option<u64>,
+    pub reason: String,
+    pub resumed_on: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -357,9 +370,13 @@ struct State {
     /// Per-connection bytes held back while the owning process is looked up
     unattributed: HashMap<AddressPortPair, (u64, u64, Instant)>,
     history_error: Option<String>,
+    /// Per-second activity for Packet River and Glance (UX workstream)
+    activity: activity::Activity,
     /// Toggles the engine's capture on and off (each send flips it)
     freeze_tx: Option<tokio::sync::broadcast::Sender<()>>,
     paused: Arc<AtomicBool>,
+    /// Periods when nothing was recorded (network or VPN changes, lost interface), this session
+    gaps: VecDeque<CaptureGap>,
     /// Shared with the companion listener: host/address observations from the browser
     browser: Arc<Mutex<browser::BrowserActivity>>,
 }
@@ -371,9 +388,48 @@ pub struct Monitor {
     browser_error: Option<String>,
 }
 
+/// Held for the life of the process by the instance that writes the databases.
+static WRITER_LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Takes the exclusive writer lock of `dir` (a lock on `writer.lock`, released by the OS when the
+/// file is closed or the process ends: never stale after a crash). Retries for up to 5 s: a
+/// previous instance may still be exiting, and on Windows another program (antivirus, backup,
+/// indexer) can hold the file open for a moment, which must not disable recording for a session.
+///
+/// # Errors
+/// When another process holds it, or the file can't be opened, for the whole retry period.
+pub fn acquire_writer_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    acquire_writer_lock_within(dir, Duration::from_secs(5))
+}
+
+fn acquire_writer_lock_within(dir: &std::path::Path, patience: Duration) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + patience;
+    loop {
+        let attempt = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("writer.lock"))
+            .map_err(|e| e.to_string())
+            .and_then(|f| match f.try_lock() {
+                Ok(()) => Ok(f),
+                Err(std::fs::TryLockError::WouldBlock) => Err("another Trinetra process is already recording".into()),
+                Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+            });
+        match attempt {
+            Ok(f) => return Ok(f),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 /// Releases what must not outlive the app: on Linux, the privileged capture helpers. Call it
 /// when the app is about to exit; capture stops.
 pub fn shutdown() {
+    accounting::shutdown();
     #[cfg(target_os = "linux")]
     crate::networking::capture_helper::stop_all();
 }
@@ -382,12 +438,33 @@ impl Monitor {
     /// Start ordinary monitoring on the interface carrying the default route.
     #[must_use]
     pub fn start(data_dir: Option<PathBuf>) -> Self {
+        diag::init(data_dir.clone());
+        // One writer per data folder: only the process holding the writer lock saves history and
+        // bandwidth accounting. The app is single-instance; this also covers a second process
+        // that gets past that (another build, a race), which would otherwise count every byte
+        // twice. The OS releases the lock when the process ends, even after a crash.
+        let (data_dir, writer_error) = match data_dir {
+            Some(dir) => match acquire_writer_lock(&dir) {
+                Ok(lock) => {
+                    let _ = WRITER_LOCK.set(lock);
+                    (Some(dir), None)
+                }
+                Err(e) => {
+                    diag::event(&format!("not saving history or bandwidth: {e}"));
+                    (None, Some(format!("History and bandwidth aren't saved by this window: {e}")))
+                }
+            },
+            None => (None, None),
+        };
+        packets::init(data_dir.clone());
+        // interface byte counters: independent of capture, its own thread and database
+        accounting::start(data_dir.clone());
         let (history, history_error) = match data_dir.map(|d| d.join("history.sqlite")) {
             Some(path) => match history::History::open(&path, unix_now()) {
                 Ok(h) => (h, None),
                 Err(e) => (history::History::default(), Some(format!("History isn't saved: {e}"))),
             },
-            None => (history::History::default(), None),
+            None => (history::History::default(), writer_error),
         };
         let paused = Arc::new(AtomicBool::new(false));
         let browser: Arc<Mutex<browser::BrowserActivity>> = Arc::default();
@@ -405,17 +482,24 @@ impl Monitor {
             history,
             unattributed: HashMap::new(),
             history_error,
+            activity: activity::Activity::default(),
             freeze_tx: None,
             paused: Arc::clone(&paused),
+            gaps: VecDeque::new(),
             browser: Arc::clone(&browser),
         }));
         let worker_state = state.clone();
         let _ = thread::Builder::new()
             .name("monitor".to_string())
             .spawn(move || run(&worker_state));
-        let browser_error = browser::listen(Arc::clone(&browser), Arc::clone(&paused))
-            .err()
-            .map(|e| e.to_string());
+        // The browser companion is retired (v0.3): its listener runs only when explicitly enabled
+        // for development with TRINETRA_BROWSER_COMPANION=1. Services are identified from network
+        // evidence (DNS, TLS, QUIC, addresses and ASNs) alone.
+        let browser_error = if std::env::var_os("TRINETRA_BROWSER_COMPANION").is_some_and(|v| v == "1") {
+            browser::listen(Arc::clone(&browser), Arc::clone(&paused)).err().map(|e| e.to_string())
+        } else {
+            None
+        };
         Self {
             state,
             browser,
@@ -464,10 +548,16 @@ impl Monitor {
         snapshot
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// Writes the open history bucket now (call before the app exits; otherwise up to a minute
+    /// of detailed history would be lost).
+    pub fn flush_history(&self) {
+        self.lock().history.flush(unix_now(), true);
+    }
+
+    /// The monitor-state lock, timed: slow waits and long holds go to the diagnostics log.
+    #[track_caller]
+    fn lock(&self) -> diag::Timed<'_, State> {
+        diag::lock(&self.state)
     }
 
     #[must_use]
@@ -520,11 +610,13 @@ impl Monitor {
             history_error: s.history_error.clone(),
             services: s.history.services(recent),
             networks: s.history.networks(recent),
+            capture_gaps: s.gaps.iter().cloned().collect(),
         }
     }
 
     /// Stops or resumes capture, service evidence and the browser companion.
     pub fn set_paused(&self, paused: bool) {
+        diag::note_paused(paused);
         let mut s = self.lock();
         if s.paused.swap(paused, Ordering::Relaxed) != paused {
             if let Some(tx) = &s.freeze_tx {
@@ -686,6 +778,13 @@ impl Monitor {
     #[must_use]
     pub fn networks(&self) -> Vec<history::NetworkTotal> {
         self.lock().history.networks(history::Filter::default())
+    }
+
+    /// Per-app fingerprints (sigil inputs) over the last `hours` hours of history, 1..=24.
+    #[must_use]
+    pub fn fingerprints(&self, hours: u64) -> Vec<history::Fingerprint> {
+        let count = usize::try_from(hours.clamp(1, 24) * 3600 / history::BUCKET_SECS).unwrap_or(48);
+        self.lock().history.fingerprints(unix_now(), count)
     }
 
     #[must_use]
@@ -996,8 +1095,97 @@ fn npcap_installed() -> bool {
     system32.join("Npcap").join("wpcap.dll").is_file() || system32.join("wpcap.dll").is_file()
 }
 
+/// How often the capture checks whether the default route moved to another interface.
+const ROUTE_CHECK: Duration = Duration::from_secs(4);
+/// Wait before trying again when no interface can be captured.
+const RETRY: Duration = Duration::from_secs(5);
+/// Gaps kept for the UI (newest last).
+const MAX_GAPS: usize = 64;
+
+/// Local address the OS would use for the default route (no packets are sent; no driver call).
+/// IPv4 first; an IPv6-only network uses the IPv6 default route.
+fn route_ip() -> Option<IpAddr> {
+    let probe = |bind: &str, to: &str| {
+        UdpSocket::bind(bind)
+            .and_then(|s| s.connect(to).map(|()| s))
+            .and_then(|s| s.local_addr())
+            .ok()
+            .map(|a| a.ip())
+    };
+    // documentation addresses (RFC 5737, RFC 3849): connect() only picks a route
+    probe("0.0.0.0:0", "192.0.2.1:9").or_else(|| probe("[::]:0", "[2001:db8::1]:9"))
+}
+
+fn device_label(d: &MyDevice) -> String {
+    d.get_desc().unwrap_or(d.get_name()).clone()
+}
+
+/// Opens a gap (nothing recorded from now) unless one is already open.
+fn open_gap(s: &mut State, reason: String) {
+    if s.gaps.back().is_some_and(|g| g.to.is_none()) {
+        return;
+    }
+    diag::event(&format!("recording gap: {reason}"));
+    if s.gaps.len() >= MAX_GAPS {
+        s.gaps.pop_front();
+    }
+    s.gaps.push_back(CaptureGap { from: unix_now(), to: None, reason, resumed_on: None });
+}
+
+fn close_gap(s: &mut State, interface: &str) {
+    if let Some(g) = s.gaps.back_mut().filter(|g| g.to.is_none()) {
+        g.to = Some(unix_now());
+        g.resumed_on = Some(interface.to_string());
+        diag::event(&format!("recording resumed on {interface}"));
+    }
+}
+
+/// Route watcher: closing the channel ends the engine (its capture thread checks `is_closed`
+/// every 150 ms), and `run` starts one on the new interface. Returns why it closed, once it has.
+fn watch_route(
+    rx: &Receiver<BackendTrafficMessage>,
+    device_ips: Vec<IpAddr>,
+    device_name: String,
+    label: String,
+) -> Arc<Mutex<Option<String>>> {
+    let moved: Arc<Mutex<Option<String>>> = Arc::default();
+    let rx = rx.clone();
+    let out = Arc::clone(&moved);
+    let _ = thread::Builder::new().name("route_watch".to_string()).spawn(move || {
+        while !rx.is_closed() {
+            thread::sleep(ROUTE_CHECK);
+            if route_ip().is_some_and(|ip| device_ips.contains(&ip)) {
+                continue;
+            }
+            let reason = match default_device() {
+                Some(d) if *d.get_name() == device_name => continue,
+                Some(d) => format!("Network changed from {label} to {}", device_label(&d)),
+                None => format!("{label} disconnected"),
+            };
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+            rx.close();
+            return;
+        }
+    });
+    moved
+}
+
+/// Records why capture can't run now, then waits before the next attempt. Before the first
+/// successful start this is a failure the UI explains; afterwards it is a gap in the recording.
+fn retry_later(s: &mut State, started_once: bool, reason: String, failure: Option<String>) {
+    if started_once {
+        s.message = Some(format!("{reason}; retrying"));
+        open_gap(s, reason);
+    } else {
+        s.phase = MonitorState::Failed;
+        s.message = Some(failure.unwrap_or(format!("{reason}; retrying")));
+    }
+}
+
+/// Captures the interface carrying the default route, following it when the network or a VPN
+/// changes it. Every interruption is kept as a gap, so the UI can say what wasn't recorded.
 fn run(state: &Mutex<State>) {
-    let lock = || state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = || diag::lock(state);
     #[cfg(windows)]
     if !npcap_installed() {
         let mut s = lock();
@@ -1005,75 +1193,109 @@ fn run(state: &Mutex<State>) {
         s.message = Some("Npcap is not installed".to_string());
         return;
     }
-    let Some(device) = default_device() else {
-        let mut s = lock();
-        s.phase = MonitorState::Failed;
-        s.message = Some("No network interface available for capture".to_string());
-        return;
-    };
-    lock().interface = Some(device.get_desc().unwrap_or(device.get_name()).clone());
-    // hostname evidence for service identification; without it services stay Unknown
-    let (evidence, paused) = {
-        let s = lock();
-        (s.evidence.clone(), Arc::clone(&s.paused))
-    };
-    if let Err(e) = evidence::start(device.to_pcap_device(), evidence, paused) {
-        lock().evidence_error = Some(e);
-    }
-    let source = CaptureSource::Device(device);
-    let filters = Filters::default();
-    let context = CaptureContext::new(&source, None, &filters);
-    if let Some(e) = context.error() {
-        let mut s = lock();
-        s.phase = MonitorState::Failed;
-        s.message = Some(e.to_string());
-        return;
-    }
-    let mut source = source;
-    source.set_link_type(context.link_type());
-    source.set_addresses();
-    let mmdb_readers = MmdbReaders {
-        country: Arc::new(MmdbReader::from(&String::new(), COUNTRY_MMDB)),
-        asn: Arc::new(MmdbReader::from(&String::new(), ASN_MMDB)),
-    };
-    let Engine {
-        rx,
-        freeze_tx,
-        program_lookup,
-    } = spawn_engine(
-        0,
-        &source,
-        context,
-        mmdb_readers,
-        IpBlacklist::default(),
-        filters,
-        Vec::new(),
-    );
-    {
-        let mut s = lock();
-        s.program_lookup = program_lookup;
-        s.phase = MonitorState::Running;
-        if s.paused.load(Ordering::Relaxed) {
-            let _ = freeze_tx.send(());
+    let mut started_once = false;
+    loop {
+        let Some(device) = default_device() else {
+            retry_later(&mut lock(), started_once, "No network connection".to_string(), None);
+            thread::sleep(RETRY);
+            continue;
+        };
+        let label = device_label(&device);
+        let device_name = device.get_name().clone();
+        let device_ips: Vec<IpAddr> = device.get_addresses().iter().map(|a| a.addr).collect();
+        // hostname evidence for service identification; without it services stay Unknown
+        let evidence_stop = Arc::new(AtomicBool::new(false));
+        let (evidence, paused) = {
+            let s = lock();
+            (s.evidence.clone(), Arc::clone(&s.paused))
+        };
+        let evidence_error =
+            evidence::start(device.to_pcap_device(), evidence, paused, Arc::clone(&evidence_stop)).err();
+        let source = CaptureSource::Device(device);
+        let filters = Filters::default();
+        let context = CaptureContext::new(&source, None, &filters);
+        if let Some(e) = context.error() {
+            evidence_stop.store(true, Ordering::Relaxed);
+            retry_later(&mut lock(), started_once, format!("Can't capture on {label}: {e}"), Some(e.to_string()));
+            thread::sleep(RETRY);
+            continue;
         }
-        s.freeze_tx = Some(freeze_tx);
-    }
-    while let Ok(msg) = rx.recv_blocking() {
-        let mut s = lock();
-        match msg {
-            BackendTrafficMessage::TickRun(_, msg, hosts, _) => tick(&mut s, msg, hosts),
-            BackendTrafficMessage::PendingHosts(_, hosts) => add_hosts(&mut s, hosts),
-            BackendTrafficMessage::OfflineGap(..) | BackendTrafficMessage::IpfixUndecodable(_) => {}
+        let mut source = source;
+        source.set_link_type(context.link_type());
+        source.set_addresses();
+        let mmdb_readers = MmdbReaders {
+            country: Arc::new(MmdbReader::from(&String::new(), COUNTRY_MMDB)),
+            asn: Arc::new(MmdbReader::from(&String::new(), ASN_MMDB)),
+        };
+        let Engine {
+            rx,
+            freeze_tx,
+            program_lookup,
+        } = spawn_engine(
+            0,
+            &source,
+            context,
+            mmdb_readers,
+            IpBlacklist::default(),
+            filters,
+            Vec::new(),
+        );
+        {
+            let mut s = lock();
+            s.interface = Some(label.clone());
+            s.evidence_error = evidence_error;
+            s.program_lookup = program_lookup;
+            s.phase = MonitorState::Running;
+            s.message = None;
+            if s.paused.load(Ordering::Relaxed) {
+                let _ = freeze_tx.send(());
+            }
+            s.freeze_tx = Some(freeze_tx);
+            close_gap(&mut s, &label);
+        }
+        started_once = true;
+        // Route watcher: closing the channel ends this engine (its capture thread checks
+        // `is_closed` every 150 ms), and the loop starts one on the new interface.
+        let moved = watch_route(&rx, device_ips, device_name, label.clone());
+        while let Ok(msg) = rx.recv_blocking() {
+            let mut s = lock();
+            match msg {
+                BackendTrafficMessage::TickRun(_, msg, hosts, _) => tick(&mut s, msg, hosts),
+                BackendTrafficMessage::PendingHosts(_, hosts) => add_hosts(&mut s, hosts),
+                BackendTrafficMessage::OfflineGap(..) | BackendTrafficMessage::IpfixUndecodable(_) => {}
+            }
+        }
+        rx.close();
+        evidence_stop.store(true, Ordering::Relaxed);
+        let moved = moved.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let stopped_by_itself = moved.is_none();
+        {
+            let mut s = lock();
+            s.freeze_tx = None;
+            open_gap(&mut s, moved.unwrap_or_else(|| format!("Capture on {label} stopped")));
+        }
+        // a route change restarts at once; a capture that ended by itself gets a pause first
+        if stopped_by_itself {
+            thread::sleep(RETRY);
         }
     }
-    let mut s = lock();
-    s.phase = MonitorState::Failed;
-    s.message = Some("Capture stopped".to_string());
 }
 
 /// Same order of operations as the Iced UI's tick handling.
 fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
+    diag::note_tick();
+    // phase timings, logged only when the whole tick is slow (it runs under the monitor lock)
+    let t0 = Instant::now();
+    let mut phases: [(&str, u128); 5] = [("hosts", 0), ("process lookup", 0), ("refresh", 0), ("history", 0), ("flush", 0)];
+    let mut mark = {
+        let mut last = Instant::now();
+        move |phases: &mut [(&str, u128); 5], i: usize| {
+            phases[i].1 = last.elapsed().as_millis();
+            last = Instant::now();
+        }
+    };
     add_hosts(s, hosts);
+    mark(&mut phases, 0);
     let State {
         info_traffic,
         program_lookup,
@@ -1085,6 +1307,7 @@ fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
             pl.update(res, &mut info_traffic.map);
         }
     }
+    mark(&mut phases, 1);
     s.last_interval = msg.tot_data_info;
     let b = Bandwidth::from_data(&msg.tot_data_info);
     s.timeline.push_back([b.total_in, b.total_out]);
@@ -1096,8 +1319,20 @@ fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
         pl.reconcile(&mut s.info_traffic.map);
         pl.take_new_processes();
     }
+    mark(&mut phases, 2);
     record_history(s, &msg);
+    mark(&mut phases, 3);
     s.history.flush(unix_now(), false);
+    mark(&mut phases, 4);
+    if t0.elapsed() >= diag::SLOW {
+        let detail: Vec<String> = phases.iter().map(|(n, ms)| format!("{n} {ms} ms")).collect();
+        diag::event(&format!(
+            "slow capture tick {} ms ({} connections): {}",
+            t0.elapsed().as_millis(),
+            s.info_traffic.map.len(),
+            detail.join(", ")
+        ));
+    }
     // bound memory: idle connections live on only as history aggregates
     s.info_traffic
         .map
@@ -1110,6 +1345,7 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
     let now = unix_now();
     let tick = Bandwidth::from_data(&msg.tot_data_info);
     s.history.record_total(now, tick.total_in, tick.total_out);
+    s.activity.tick(now, tick.total_in, tick.total_out);
     let evidence = Arc::clone(&s.evidence);
     let ev = evidence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut deltas: HashMap<AddressPortPair, (u64, u64)> = HashMap::new();
@@ -1171,6 +1407,19 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
             s.history.note_app(&app, &name.name, &v.program.path(), name.windows);
         }
         let key = id.key();
+        s.activity.record(activity::Sample {
+            unix: now,
+            app: app.clone(),
+            service: key.clone(),
+            asn: network.asn.clone(),
+            organisation: network.organisation.clone(),
+            protocol: k.protocol.to_string(),
+            remote: remote.0,
+            remote_port: remote.1,
+            bytes_in,
+            bytes_out,
+            observed: id.confidence == "high",
+        });
         s.history.record(
             now,
             &app,
@@ -1418,5 +1667,35 @@ mod monitor_live {
             println!("capture helpers left after shutdown: {}", helpers.len());
             assert!(helpers.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod writer_lock_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn only_one_writer_per_data_folder_and_the_lock_is_released_on_close() {
+        let dir = std::env::temp_dir().join(format!("trinetra-writer-lock-{}", std::process::id()));
+        let first = super::acquire_writer_lock(&dir).expect("first writer");
+        let t = std::time::Instant::now();
+        assert!(super::acquire_writer_lock_within(&dir, Duration::from_millis(300)).is_err(), "a second writer is refused");
+        assert!(t.elapsed() >= Duration::from_millis(300), "after retrying for the whole period");
+        drop(first); // process exit or crash closes the file the same way
+        assert!(super::acquire_writer_lock_within(&dir, Duration::ZERO).is_ok(), "no stale lock after the holder is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_held_for_a_moment_does_not_disable_recording() {
+        let dir = std::env::temp_dir().join(format!("trinetra-writer-lock-brief-{}", std::process::id()));
+        let brief = super::acquire_writer_lock(&dir).expect("brief holder");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(brief); // e.g. a previous instance finishing its exit
+        });
+        assert!(super::acquire_writer_lock_within(&dir, Duration::from_secs(5)).is_ok(), "taken once released");
+        releaser.join().expect("releaser");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

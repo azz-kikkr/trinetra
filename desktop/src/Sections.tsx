@@ -1,4 +1,7 @@
+import { isShown } from "./glance/live";
 import { useEffect, useState } from "react";
+import Bandwidth from "./history/Bandwidth";
+import Planet from "./cosmos/Planet";
 import type { HistorySnapshot, NetworkTotal, ServiceDetail, ServiceTotal, WebsiteSummary } from "./api";
 import {
   fetchBrowser,
@@ -18,7 +21,7 @@ export function usePoll<T>(fetch: () => Promise<T>, deps: unknown[], ms = 2000):
   const [value, setValue] = useState<T>();
   useEffect(() => {
     let alive = true;
-    const poll = () => fetch().then((v) => alive && setValue(v), () => {});
+    const poll = () => (isShown() ? fetch().then((v) => alive && setValue(v), () => {}) : undefined);
     poll();
     const t = setInterval(poll, ms);
     return () => {
@@ -110,26 +113,6 @@ export function networkRows(networks: NetworkTotal[], appName: (id: string) => s
   }));
 }
 
-function Websites({ onOpenService }: { onOpenService: (name: string) => void }) {
-  const browser = usePoll(fetchBrowser, []);
-  if (!browser) return null;
-  if (!browser.connected && browser.websites.length === 0) {
-    return (
-      <p className="subtle">
-        Connect your browser (Firefox, Chrome, Edge or Brave) from the welcome guide in About to see websites and tabs.
-        The companion shares only host names and server addresses, and only with this app.
-      </p>
-    );
-  }
-  return (
-    <ul className="plain-list" role="list">
-      {browser.websites.map((w) => (
-        <WebsiteRow key={w.site} w={w} onOpenService={onOpenService} />
-      ))}
-    </ul>
-  );
-}
-
 function WebsiteRow({ w, onOpenService }: { w: WebsiteSummary; onOpenService: (name: string) => void }) {
   const tabs = w.openTabs ? `${w.openTabs} open ${w.openTabs === 1 ? "tab" : "tabs"}` : "No open tab";
   const third = w.thirdParty.length;
@@ -184,10 +167,6 @@ export function Services({ appName, onOpenService }: { appName: (id: string) => 
             rows={serviceRows(services ?? [], appName, onOpenService)}
             empty="No traffic recorded yet."
           />
-        </section>
-        <section>
-          <h2 className="list-title">Websites in your browsers</h2>
-          <Websites onOpenService={onOpenService} />
         </section>
       </div>
     </>
@@ -254,17 +233,33 @@ export function ServicePage({ name, appName, onOpenApp }: { name: string; appNam
 }
 
 export function Networks({ appName }: { appName: (id: string) => string }) {
-  const networks = usePoll(fetchNetworks, []);
+  const [mode, setMode] = useState<"planet" | "list">(() => (localStorage.getItem("trinetra.networksMode") === "list" ? "list" : "planet"));
+  const networks = usePoll(fetchNetworks, [], mode === "list" ? 2000 : 60_000);
+  const pick = (m: "planet" | "list") => {
+    localStorage.setItem("trinetra.networksMode", m);
+    setMode(m);
+  };
   return (
     <>
-      <header className="page-header">
-        <h1 tabIndex={-1}>Networks</h1>
-        <p className="subtle">
-          Autonomous systems that host or carry your traffic, from the bundled DB-IP Lite database. A network operator is
-          not the service you used: a video can be served from your ISP’s network.
-        </p>
+      <header className="page-header networks-header">
+        <div>
+          <h1 tabIndex={-1}>Networks</h1>
+          <p className="subtle">
+            {mode === "planet"
+              ? "Where your traffic is estimated to be, by country of the remote address. Not routes, and not where a server or person is."
+              : "Autonomous systems that host or carry your traffic, from the bundled DB-IP Lite database. A network operator is not the service you used: a video can be served from your ISP’s network."}
+          </p>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="View">
+          <button type="button" role="radio" aria-checked={mode === "planet"} onClick={() => pick("planet")}>
+            Planet
+          </button>
+          <button type="button" role="radio" aria-checked={mode === "list"} onClick={() => pick("list")}>
+            Operators
+          </button>
+        </div>
       </header>
-      <RankedList rows={networkRows(networks ?? [], appName)} empty="No traffic recorded yet." />
+      {mode === "planet" ? <Planet appName={appName} /> : <RankedList rows={networkRows(networks ?? [], appName)} empty="No traffic recorded yet." />}
     </>
   );
 }
@@ -282,11 +277,16 @@ export function History({ appName }: { appName: (id: string) => string }) {
     <>
       <header className="page-header">
         <h1 tabIndex={-1}>History</h1>
-        <p className="subtle">
-          What happened while Trinetra was running, in {h.bucketSeconds / 60}-minute periods. Saved only on
-          this computer, as totals per app, service and network — never individual connections or addresses.
-        </p>
+        <p className="subtle">Saved only on this computer.</p>
       </header>
+      <Bandwidth />
+      <section aria-labelledby="detail-title" className="acct-detail">
+      <h2 id="detail-title" className="acct-title">Detailed history (packet capture)</h2>
+      <p className="subtle">
+        Which apps, services and networks used the traffic Trinetra captured while it was running, in{" "}
+        {h.bucketSeconds / 60}-minute periods — totals only, never individual connections or addresses. Measured
+        differently from the bandwidth above, so the two aren’t added together.
+      </p>
       <label className="setting">
         Keep history for{" "}
         <select
@@ -348,6 +348,7 @@ export function History({ appName }: { appName: (id: string) => string }) {
           ))}
         </ul>
       )}
+      </section>
     </>
   );
 }

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Main window: core IPC only",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-set-fullscreen", "core:window:allow-is-fullscreen"]
 }

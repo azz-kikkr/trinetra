@@ -1,22 +1,24 @@
 # Installing Trinetra
 
-Downloads are on the [latest release](https://github.com/azz-kikkr/trinetra/releases/latest).
+The public beta is [v0.4.0-rc.1](https://github.com/azz-kikkr/trinetra/releases/tag/v0.4.0-rc.1).
+The stable release, marked *Latest* on GitHub, is
+[v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0); its files are named
+`Trinetra_0.2.0_…` and install the same way.
 What each platform supports and how it was validated: [`COMPATIBILITY.md`](COMPATIBILITY.md).
 
 | Platform | Download | Status |
 |---|---|---|
-| Windows 10/11 x64 | `Trinetra_0.2.0_x64-setup.exe` | Stable |
-| Linux x64 (Ubuntu 24.04 and similar) | `Trinetra_0.2.0_amd64.deb`, `Trinetra_0.2.0_amd64.AppImage` | Beta: collectors validated on a real machine; desktop session not yet tested |
-| macOS 12+ Apple Silicon | `Trinetra_0.2.0_aarch64.dmg` | Experimental: tested on CI virtual machines only; not signed or notarized |
-| Browser companion | `trinetra-companion-0.2.0-chromium.zip`, `trinetra-companion-0.2.0-firefox.zip` | Optional; not in browser stores yet |
+| Windows 10/11 x64 | `Trinetra_0.4.0-rc.1_x64-setup.exe`, portable `Trinetra_0.4.0-rc.1_x64-portable.zip` | Beta: every view used on one Windows 11 laptop |
+| Linux x64 (Ubuntu 24.04 and similar) | `Trinetra_0.4.0-rc.1_amd64.deb`, `Trinetra_0.4.0-rc.1_amd64.AppImage` | Beta: collectors validated on a real machine; desktop session not yet tested |
+| macOS 12+ | `Trinetra_0.4.0-rc.1_aarch64.dmg` (Apple Silicon), `Trinetra_0.4.0-rc.1_x64.dmg` (Intel) | Experimental: CI virtual machines only (Intel build not launched); not signed or notarized |
 
 ## Verify the download
 
 Every file is listed in `SHA256SUMS.txt` on the release page.
 
-- **Windows (PowerShell):** `Get-FileHash .\Trinetra_0.2.0_x64-setup.exe -Algorithm SHA256`
+- **Windows (PowerShell):** `Get-FileHash .\Trinetra_0.4.0-rc.1_x64-setup.exe -Algorithm SHA256`
 - **Linux:** `sha256sum -c SHA256SUMS.txt --ignore-missing`
-- **macOS:** `shasum -a 256 Trinetra_0.2.0_aarch64.dmg`
+- **macOS:** `shasum -a 256 Trinetra_0.4.0-rc.1_aarch64.dmg`
 
 Compare the result with the line for that file. None of the packages is code-signed.
 
@@ -24,15 +26,18 @@ Compare the result with the line for that file. None of the packages is code-sig
 
 1. Install **Npcap** from [npcap.com](https://npcap.com/#download). Trinetra cannot bundle it; the
    default options are fine. (If Wireshark is installed, you already have it.)
-2. Run `Trinetra_0.2.0_x64-setup.exe`. It installs for your account only, into
+2. Run `Trinetra_0.4.0-rc.1_x64-setup.exe`. It installs for your account only, into
    `%LOCALAPPDATA%\Trinetra`, without administrator rights. SmartScreen may warn that the
    publisher is unknown, because the installer is not code-signed: choose *More info → Run anyway*.
-3. Start Trinetra. A short guide checks capture and offers the browser companion.
+3. Start Trinetra. A short guide checks capture.
 
 The interface uses the Microsoft Edge WebView2 Runtime, included in Windows 11. On Windows 10
 the installer downloads it if it is missing.
 
-**Upgrading from v0.1.0:** run the new installer. History is kept.
+**Portable:** unzip `Trinetra_0.4.0-rc.1_x64-portable.zip` anywhere and run `trinetra.exe`. It
+still needs Npcap, and stores its data in the same per-user folder as the installed app.
+
+**Upgrading:** run the new installer. History is kept.
 
 **Exact identification of very short connections** needs kernel events (ETW), which Windows only
 allows to administrators: right-click Trinetra → *Run as administrator*. Everything else works
@@ -40,15 +45,12 @@ without it.
 
 **Uninstall:** *Settings → Apps → Installed apps → Trinetra → Uninstall*. History stays in
 `%LOCALAPPDATA%\app.trinetra.desktop` until you delete that folder (or use *History → Delete all
-history* first). If you connected browsers, also delete the `trinetra` key under
-`HKCU\Software\Mozilla\NativeMessagingHosts`, `HKCU\Software\Google\Chrome\NativeMessagingHosts`,
-`HKCU\Software\Microsoft\Edge\NativeMessagingHosts` and
-`HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts`, and remove the companion from
-the browser.
+history* first). If you used the retired browser companion, see
+[Removing a previously installed browser companion](#removing-a-previously-installed-browser-companion).
 
 ## Linux (x64)
 
-1. `sudo apt install ./Trinetra_0.2.0_amd64.deb`
+1. `sudo apt install ./Trinetra_0.4.0-rc.1_amd64.deb`
 2. `sudo usermod -aG trinetra-capture $USER`, then sign out and back in.
 3. Start Trinetra from the application menu. Do not run it with `sudo`: it never needs root.
 
@@ -63,9 +65,8 @@ DEB's helpers, because an AppImage cannot carry file capabilities.
 
 **Uninstall:** `sudo apt remove trinetra` removes the app and helpers;
 `sudo apt purge trinetra` also deletes the `trinetra-capture` group. History stays in
-`~/.local/share/app.trinetra.desktop` until you delete it. If you connected browsers, delete
-`trinetra.json` from each browser's `NativeMessagingHosts` folder (for example
-`~/.mozilla/native-messaging-hosts/` and `~/.config/google-chrome/NativeMessagingHosts/`).
+`~/.local/share/app.trinetra.desktop` until you delete it. If you used the retired browser companion, see
+[Removing a previously installed browser companion](#removing-a-previously-installed-browser-companion).
 
 ## macOS 12+ (Apple Silicon) — experimental
 
@@ -77,26 +78,35 @@ DEB's helpers, because an AppImage cannot carry file capabilities.
 3. The app is **not signed or notarized**. Open it once, then allow it in
    *System Settings → Privacy & Security → Open Anyway*. Do not disable Gatekeeper or SIP.
 
-No Intel DMG is published; Intel Macs can [build from source](../README.md#build-from-source).
+Intel Macs: use `Trinetra_0.4.0-rc.1_x64.dmg`. It is cross-compiled and hasn't been launched on
+an Intel Mac yet; reports welcome.
 
 **Uninstall:** `sudo sh /Applications/Trinetra.app/Contents/Resources/capture-access.sh uninstall`,
 then drag Trinetra to the Bin. History stays in
 `~/Library/Application Support/app.trinetra.desktop`.
 
-## Browser companion (optional)
+## Removing a previously installed browser companion
 
-The companion tells Trinetra which host names your browser loaded from which server addresses,
-so encrypted browser traffic can be named. It is **not in browser stores yet**.
+The browser companion is retired as of v0.3.0 and no longer shipped. Trinetra v0.3.0 removes
+the browser registration an earlier version made for your account the first time it starts.
+Remove the extension itself from each browser:
 
-1. In Trinetra: *About → Show the welcome guide → Allow browsers to connect*. This registers the
-   companion's helper for your account only.
-2. Download and unzip the companion for your browser from the release.
-3. **Chrome, Edge, Brave, Chromium:** open `chrome://extensions` (`edge://extensions`,
-   `brave://extensions`), turn on *Developer mode*, choose *Load unpacked* and select the unzipped
-   `chromium` folder. It stays installed across restarts.
-4. **Firefox:** open `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* → select
-   `manifest.json` in the unzipped `firefox` folder. Release Firefox removes unsigned add-ons when
-   it restarts, so this has to be repeated until the add-on is signed by Mozilla.
+- **Firefox:** `about:addons` → find *Trinetra Companion* → *Remove*. (A temporary add-on is
+  already gone after a restart.)
+- **Chrome, Edge, Brave, Chromium:** open the extensions page (`chrome://extensions`,
+  `edge://extensions`, `brave://extensions`) → *Trinetra Companion* → *Remove*.
 
-Safari is not supported ([why](COMPATIBILITY.md#safari-blocked)). More detail, including
-signing: [`browser/README.md`](../browser/README.md).
+If Trinetra is no longer installed, delete the registration by hand (only Trinetra's entries):
+
+- **Windows** (registry, current user): the `trinetra` key under
+  `HKCU\Software\Mozilla\NativeMessagingHosts`, `HKCU\Software\Google\Chrome\NativeMessagingHosts`,
+  `HKCU\Software\Microsoft\Edge\NativeMessagingHosts` and
+  `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts`.
+- **Linux:** `trinetra.json` in `~/.mozilla/native-messaging-hosts/`,
+  `~/.config/google-chrome/NativeMessagingHosts/`, `~/.config/microsoft-edge/NativeMessagingHosts/`,
+  `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/` and
+  `~/.config/chromium/NativeMessagingHosts/`.
+- **macOS:** `trinetra.json` in these folders under `~/Library/Application Support/`:
+  `Mozilla/NativeMessagingHosts/`, `Google/Chrome/NativeMessagingHosts/`,
+  `Microsoft Edge/NativeMessagingHosts/`, `BraveSoftware/Brave-Browser/NativeMessagingHosts/` and
+  `Chromium/NativeMessagingHosts/`.

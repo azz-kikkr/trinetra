@@ -139,6 +139,22 @@ pub struct Period {
     pub top_services: Vec<(String, u64)>,
 }
 
+/// One app's recent behaviour, the input of its sigil: bytes per bucket and breadth.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Fingerprint {
+    pub app: String,
+    /// Downloaded and uploaded bytes per bucket, oldest first, ending with the open bucket
+    pub down: Vec<u64>,
+    pub up: Vec<u64>,
+    /// Distinct identified services and known networks (unidentified / unknown not counted)
+    pub services: u32,
+    pub networks: u32,
+    /// Bytes in cells whose service was seen in the connection itself
+    pub observed_bytes: u64,
+    pub total: u64,
+}
+
 /// Which traffic a query covers.
 #[derive(Clone, Copy, Default)]
 pub struct Filter<'a> {
@@ -472,6 +488,56 @@ impl History {
         top(acc, usize::MAX)
     }
 
+    /// Per-app fingerprints over the `count` buckets ending with the one containing `now`.
+    /// Apps without traffic in the window are left out.
+    #[must_use]
+    pub fn fingerprints(&self, now: u64, count: usize) -> Vec<Fingerprint> {
+        let count = count.max(1);
+        let last = now - now % BUCKET_SECS;
+        let first = last.saturating_sub(BUCKET_SECS * (count as u64 - 1));
+        let mut acc: HashMap<&str, (Fingerprint, std::collections::HashSet<&str>, std::collections::HashSet<&str>)> = HashMap::new();
+        for b in self.buckets.iter().filter(|b| b.start >= first && b.start <= last) {
+            let i = usize::try_from((b.start - first) / BUCKET_SECS).unwrap_or(0).min(count - 1);
+            for ((app, service), cell) in &b.app_service {
+                let e = acc.entry(app.as_str()).or_insert_with(|| {
+                    (
+                        Fingerprint { app: app.clone(), down: vec![0; count], up: vec![0; count], services: 0, networks: 0, observed_bytes: 0, total: 0 },
+                        std::collections::HashSet::new(),
+                        std::collections::HashSet::new(),
+                    )
+                });
+                e.0.down[i] += cell.bytes_in;
+                e.0.up[i] += cell.bytes_out;
+                e.0.total += cell.total();
+                if cell.observed {
+                    e.0.observed_bytes += cell.total();
+                }
+                if service != UNKNOWN && cell.total() > 0 {
+                    e.1.insert(service.as_str());
+                }
+            }
+            for ((app, net), cell) in &b.app_network {
+                if !net.asn.is_empty()
+                    && cell.total() > 0
+                    && let Some(e) = acc.get_mut(app.as_str())
+                {
+                    e.2.insert(net.asn.as_str());
+                }
+            }
+        }
+        let mut v: Vec<Fingerprint> = acc
+            .into_values()
+            .filter(|(f, _, _)| f.total > 0)
+            .map(|(mut f, s, n)| {
+                f.services = u32::try_from(s.len()).unwrap_or(u32::MAX);
+                f.networks = u32::try_from(n.len()).unwrap_or(u32::MAX);
+                f
+            })
+            .collect();
+        v.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.app.cmp(&b.app)));
+        v
+    }
+
     /// One entry per bucket in the window, oldest first.
     #[must_use]
     pub fn periods(&self, f: Filter<'_>) -> Vec<Period> {
@@ -527,6 +593,34 @@ mod tests {
             bytes_out,
             observed,
         }
+    }
+
+    #[test]
+    fn fingerprints_follow_buckets_and_count_each_cell_kind_once() {
+        let mut h = History::default();
+        let t0 = 1_000_200; // bucket start 1_000_200 (divisible by 300)
+        assert_eq!(t0 % BUCKET_SECS, 0);
+        h.record(t0, "firefox", Some("Mozilla"), net("15169"), cell(100, 10, true));
+        h.record(t0 + 10, "firefox", Some("GitHub"), net("36459"), cell(50, 5, false));
+        h.record(t0 + BUCKET_SECS * 2, "firefox", None, NetworkKey::default(), cell(7, 3, false));
+        h.record(t0 + BUCKET_SECS * 2, "curl", Some("GitHub"), net("36459"), cell(1, 1, false));
+        let now = t0 + BUCKET_SECS * 2 + 30;
+        let f = h.fingerprints(now, 4);
+        assert_eq!(f.len(), 2);
+        let ff = &f[0];
+        assert_eq!(ff.app, "firefox");
+        // 4 buckets ending with the open one: t0 is index 1
+        assert_eq!(ff.down, vec![0, 150, 0, 7]);
+        assert_eq!(ff.up, vec![0, 15, 0, 3]);
+        assert_eq!(ff.total, 175, "app × service cells only, not app × network as well");
+        assert_eq!(ff.observed_bytes, 110);
+        assert_eq!((ff.services, ff.networks), (2, 2), "unidentified service and unknown network not counted");
+        // a window that ends before the traffic sees none of the later bucket
+        let early = h.fingerprints(t0 + 5, 1);
+        assert_eq!(early.len(), 1);
+        assert_eq!(early[0].down, vec![150]);
+        // nothing in range: empty, and count 0 is treated as 1
+        assert_eq!(h.fingerprints(t0 + BUCKET_SECS * 40, 0).len(), 0);
     }
 
     fn net(asn: &str) -> NetworkKey {

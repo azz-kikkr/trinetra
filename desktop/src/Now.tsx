@@ -81,6 +81,42 @@ export function CaptureNotice({ s }: { s: NowSnapshot }) {
   );
 }
 
+const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/**
+ * Recording gaps: shown while one is open and for 30 minutes after it closes, so a network or VPN
+ * change never silently drops traffic. Interface totals (accounting) keep counting through them.
+ */
+export function GapNotice({ s }: { s: NowSnapshot }) {
+  const gaps = s.captureGaps ?? [];
+  const now = Date.now() / 1000;
+  const open = gaps.find((g) => g.to === null);
+  const recent = gaps.filter((g) => g.to !== null && now - g.to < 1800);
+  if (!open && recent.length === 0) return null;
+  const last = recent[recent.length - 1];
+  return (
+    <div className={open ? "gap-notice open" : "gap-notice"} role="status">
+      {open ? (
+        <>
+          <strong>Not recording since {clock(open.from)}</strong>
+          <span>{open.reason}. Trinetra resumes on its own.</span>
+        </>
+      ) : (
+        <>
+          <strong>
+            {recent.length === 1 ? "Gap" : `${recent.length} gaps`}: {clock(last.from)}–{clock(last.to!)}
+          </strong>
+          <span>
+            {last.reason}
+            {last.resumedOn ? `; recording on ${last.resumedOn}` : ""}. Apps and services weren’t recorded in{" "}
+            {recent.length === 1 ? "that period" : "those periods"}; interface totals were.
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Hourly bars for today: download above the axis, upload below, so both read at a glance. */
 function HourlyBars({ hourly }: { hourly: Summary["hourly"] }) {
   const start = startOfToday();

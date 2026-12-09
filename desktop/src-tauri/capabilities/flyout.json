@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "glance-flyout",
+  "description": "Glance flyout (tray click / hotkey): IPC and events only; it is closed natively on blur and Escape",
+  "windows": ["flyout"],
+  "permissions": ["core:event:default"]
+}

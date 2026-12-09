@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [dev/v0.2, main]
+    branches: [dev/v0.2, dev/v0.3, dev/v0.4, main]
   pull_request:
   workflow_dispatch:
 
@@ -20,13 +20,27 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: Windows
           - os: ubuntu-24.04
+            name: Linux
           - os: macos-latest   # Apple Silicon
+            name: macOS-arm64
+          - os: macos-latest   # Intel x86_64, cross-compiled on the Apple Silicon runner
+            name: macOS-x64
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # empty for native builds; target/<triple>/release for the cross-compiled Intel Mac build
+      OUT: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -34,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev
+          sudo apt-get install -y clang libelf-dev zlib1g-dev pkg-config libpcap-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libfontconfig1-dev libasound2-dev libx11-dev
       - name: Npcap SDK (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -43,29 +57,47 @@ jobs:
           Expand-Archive npcap-sdk.zip -DestinationPath npcap-sdk
           "LIB=$env:LIB;$pwd\npcap-sdk\Lib\x64" | Out-File -Append $env:GITHUB_ENV
       # Windows runners can't install the Npcap runtime (no silent install in the free edition),
-      # so tests are compiled there and run on a real Windows machine
+      # so tests are compiled there and run on a real Windows machine. The Intel Mac build is
+      # cross-compiled, so its tests are compiled only.
       - name: Engine and backend tests
-        if: runner.os != 'Windows'
-        run: cargo test -p sniffnet --lib
+        if: runner.os != 'Windows' && !matrix.target
+        run: cargo test -p sniffnet --lib && cargo test -p trinetra-ifstats
       - name: Engine and backend tests (compile only)
-        if: runner.os == 'Windows'
-        run: cargo test -p sniffnet --lib --no-run
+        if: runner.os == 'Windows' || matrix.target
+        run: cargo test -p sniffnet --lib --no-run ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       - name: Lints
-        run: cargo clippy -p sniffnet -p trinetra-browser-host -p trinetra-capture -- -D warnings
-      - name: Browser host
-        run: cargo build --release -p trinetra-browser-host
+        if: ${{ !matrix.target }}
+        run: cargo clippy -p sniffnet -p trinetra-capture -- -D warnings
       - name: Capture and eBPF helpers (Linux)
         if: runner.os == 'Linux'
         run: |
           cargo test -p trinetra-ebpf
           cargo build --release -p trinetra-capture -p trinetra-ebpf
+      - name: Glance unit tests (desktop shell)
+        if: ${{ !matrix.target }}
+        shell: bash
+        run: |
+          mkdir -p desktop/dist   # the frontend is built by the next step; the tests don't use it
+          cargo test -p trinetra glance
       - name: Desktop app and packages
         working-directory: desktop
         run: |
           npm ci
-          npx tauri build
+          npx tauri build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: Portable build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./desktop/src-tauri/tauri.conf.json').version"
+          $dir = "portable/Trinetra-$version-portable"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/trinetra.exe $dir
+          Copy-Item packaging/windows/README-portable.txt "$dir/README.txt"
+          Compress-Archive -Path $dir -DestinationPath "target/release/bundle/Trinetra_${version}_x64-portable.zip" -Force
+          Get-ChildItem target/release/bundle/*.zip
       - name: Launch the app and take a screenshot (Linux, macOS)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !matrix.target
+        timeout-minutes: 5
         shell: bash
         run: |
           app=target/release/trinetra
@@ -88,19 +120,58 @@ jobs:
           ls -l screenshot-*.png || true
       - uses: actions/upload-artifact@v4
         with:
-          name: trinetra-${{ runner.os }}
+          name: trinetra-${{ matrix.name }}
           retention-days: 7
           path: |
-            target/release/bundle/nsis/*.exe
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/dmg/*.dmg
+            ${{ env.OUT }}/bundle/nsis/*.exe
+            ${{ env.OUT }}/bundle/*.zip
+            ${{ env.OUT }}/bundle/deb/*.deb
+            ${{ env.OUT }}/bundle/appimage/*.AppImage
+            ${{ env.OUT }}/bundle/dmg/*.dmg
             screenshot-*.png
+      # after the upload, so a failing test still leaves the installer to inspect (the job fails)
+      - name: Single instance (installed app, Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(180000)) { throw "installer timed out" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/test/single-instance.ps1
+          if ($LASTEXITCODE -ne 0) { throw "single-instance test failed" }
+          Get-Process trinetra -ErrorAction SilentlyContinue | Stop-Process -Force
+
+  # One checksum file over every release artifact of this run
+  checksums:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: trinetra-*
+          path: artifacts
+          merge-multiple: true
+      - name: SHA256SUMS.txt
+        run: |
+          mkdir release
+          find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} release/ \;
+          cd release
+          ls -l
+          test -n "$(ls)"
+          sha256sum * | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          retention-days: 7
+          path: release/
 
   # Real-kernel functional check on a Linux VM: helpers installed exactly as the DEB does
   # (group-restricted, file capabilities), the test runs as an ordinary user in that group.
   linux-live:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -133,38 +204,20 @@ jobs:
           cat ebpf.out
           open=$(awk '$1=="C" && $3=="0" && $NF=="curl" {print $4, $5, $6, $7; exit}' ebpf.out)
           test -n "$open" && grep -q "^C [0-9]* 1 $open curl$" ebpf.out
-      - name: Browser host to app over the private socket
-        run: |
-          cargo build --release -p trinetra-browser-host
-          cargo test --release -p sniffnet --lib browser_host_live -- --ignored
-          stat -c '%a %n' "$XDG_RUNTIME_DIR/trinetra" 2>/dev/null || stat -c '%a %n' "$HOME/.local/share/trinetra"
-      - name: Real browsers with the companion (temporary profiles, virtual display)
-        run: |
-          sudo apt-get install -y xvfb >/dev/null
-          sh browser/build.sh
-          ext="$PWD/browser/dist"
-          # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
-          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
-          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
-          firefox --version
-          npm install -g web-ext@8 >/dev/null 2>&1 && web-ext --version
-          run firefox "web-ext run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
-          # Chrome for Testing identifies itself to extensions as Chromium (no "Google Chrome" brand)
-          cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2)
-          "$cft" --version
-          # test VM only: Ubuntu 24.04's AppArmor blocks the sandbox of browsers it has no profile for
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          profile=$(mktemp -d)
-          run chromium "$cft --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
-      - name: Branded Google Chrome and Microsoft Edge (extension loaded over DevTools)
-        run: |
-          google-chrome --version; microsoft-edge --version
-          for b in chrome:google-chrome edge:microsoft-edge; do
-            profile=$(mktemp -d)
-            TRINETRA_BROWSER_PROFILE="$profile" TRINETRA_BROWSER_KIND="${b%%:*}" TRINETRA_BROWSER_CMD="node browser/test/cdp-launch.mjs $(command -v ${b#*:}) $PWD/browser/dist/chromium https://example.com $profile" xvfb-run -a cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture
-          done
       - name: Live end-to-end (ordinary user in the group)
+        timeout-minutes: 10
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture"
+      - name: Packet Laboratory header mode (live, ordinary user in the group)
+        timeout-minutes: 5
+        run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture"
+      - name: Bandwidth accounting from interface counters (live, ordinary user)
+        timeout-minutes: 5
+        run: |
+          cargo run -q --release -p trinetra-ifstats --example ifstats
+          cat /proc/net/dev
+          cargo test --release -p sniffnet --lib backend::accounting::live::accounting_live -- --ignored --exact --nocapture 2>&1 | tee acct-live.log
+          grep -q "test result: ok. 1 passed" acct-live.log
+          cat /proc/net/dev
       - name: Field validation (TCP, UDP, throughput, loopback, history, overhead)
         run: sg trinetra-capture -c "TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture"
       - name: Degradation without group membership (capture fails with guidance)
@@ -189,6 +242,7 @@ jobs:
   # script, test run as the ordinary user in access_bpf. Not a substitute for interactive testing.
   macos-live:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -199,40 +253,29 @@ jobs:
         run: |
           sudo sh packaging/macos/capture-access.sh install
           ls -l /dev/bpf0 /dev/bpf1
-      - name: Browser host to app over the private socket
-        run: |
-          cargo build --release -p trinetra-browser-host
-          cargo test --release -p sniffnet --lib browser_host_live -- --ignored
-          stat -f '%Lp %N' "$HOME/Library/Application Support/Trinetra"
       - name: Live end-to-end (ordinary user in access_bpf)
         run: |
           ls -l /dev/bpf0 /dev/bpf1
           sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::monitor_live -- --ignored --exact --nocapture
+      - name: Packet Laboratory header mode (live, ordinary user in access_bpf)
+        timeout-minutes: 5
+        run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::packets::tests::live_header_mode -- --ignored --exact --nocapture
+      - name: Bandwidth accounting from interface counters (live, ordinary user)
+        timeout-minutes: 5
+        run: |
+          cargo run -q --release -p trinetra-ifstats --example ifstats
+          netstat -ibn | head -20
+          cargo test --release -p sniffnet --lib backend::accounting::live::accounting_live -- --ignored --exact --nocapture 2>&1 | tee acct-live.log
+          grep -q "test result: ok. 1 passed" acct-live.log
+          netstat -ibn | head -20
       - name: Field validation (TCP, UDP, throughput, loopback, history)
         run: sudo -u "$USER" -g access_bpf env PATH="$PATH" HOME="$HOME" TRINETRA_LIVE_COLLECTOR=1 cargo test --release -p sniffnet --lib backend::monitor_live::field_validation -- --ignored --exact --nocapture
-      - name: Real browsers with the companion (temporary profiles)
-        run: |
-          sh browser/build.sh
-          ext="$PWD/browser/dist"
-          # Chromium starts an MV3 extension after the first navigation: load example.com 5 s later
-          later='data:text/html,%3Cmeta%20http-equiv%3Drefresh%20content%3D%225%3Burl%3Dhttps%3A//example.com%22%3E'
-          run() { TRINETRA_BROWSER_KIND="$1" TRINETRA_BROWSER_CMD="$2" TRINETRA_BROWSER_PROFILE="${3:-}" cargo test --release -p sniffnet --lib browser_end_to_end_live -- --ignored --nocapture; }
-          npm install -g web-ext@8 >/dev/null 2>&1 && web-ext --version
-          run firefox "web-ext run --source-dir $ext/firefox --no-reload --no-input --start-url https://example.com"
-          cft=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/cft" | tail -1 | cut -d' ' -f2-)
-          profile=$(mktemp -d)
-          run chromium "'$cft' --enable-logging=stderr --user-data-dir=$profile --no-first-run --load-extension=$ext/chromium --disable-extensions-except=$ext/chromium $later" "$profile"
-          # branded builds ignore --load-extension: load it over DevTools instead
-          for b in "chrome:/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "edge:/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"; do
-            profile=$(mktemp -d)
-            run "${b%%:*}" "node browser/test/cdp-launch.mjs '${b#*:}' $ext/chromium https://example.com $profile" "$profile"
-          done
-
   # Installs the DEB from this run on a clean VM, checks what the package grants, and launches
   # the installed app on a virtual display.
   linux-package:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -241,6 +284,7 @@ jobs:
         run: |
           sudo apt-get update >/dev/null
           sudo apt-get install -y ./target/release/bundle/deb/Trinetra_*_amd64.deb
+          dpkg -s trinetra | grep -i depends
           dpkg -L trinetra | grep -E "bin/|lib/Trinetra" 
           getent group trinetra-capture
           ls -l /usr/lib/Trinetra/
@@ -258,10 +302,18 @@ jobs:
             xwininfo -root -tree | grep -iE "trinetra|[0-9]+x[0-9]+\+" | head -20
             import -window root screenshot-installed.png
             sudo gdb -batch -p $pid -ex "thread apply all bt 8" 2>/dev/null | grep -E "^Thread|^#" | head -80
+            # single instance: further launches hand over to the running one and exit
+            for i in 1 2 3; do trinetra >> app.log 2>&1 & done
+            sleep 10
+            n=$(pgrep -x -c trinetra || true)
+            echo "trinetra processes after 3 more launches: $n"
+            test -f ~/.local/share/app.trinetra.desktop/writer.lock && echo "writer lock present"
+            echo "$n" > instances.txt
             kill $pid
             tail -30 app.log'
           SH
           sg trinetra-capture -c "xvfb-run -a -s '-screen 0 1280x800x24' sh shot.sh" || true
+          test "$(cat instances.txt)" = 1 || { echo "expected one Trinetra process"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: linux-installed-screenshot

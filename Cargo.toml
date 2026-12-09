@@ -1,6 +1,6 @@
 [package]
 name = "sniffnet"
-version = "1.6.0"
+version = "0.4.0-rc.1"
 description = "Network capture and attribution engine of Trinetra (based on Sniffnet)"
 readme = "README.md"
 keywords = ["filter", "network", "packet", "sniffer", "gui"]
@@ -15,6 +15,7 @@ include = [
     "/README.md",
     "/resources/embedded_icons/**/*.svg",
     "/resources/DB/*.mmdb",
+    "/resources/atlas/*.json",
     "/resources/fonts/subset/*.ttf",
     "/resources/logos/trinetra/icon.png",
     "/resources/logos/trinetra/icon.ico",
@@ -50,6 +51,7 @@ workspace = true
 [dependencies]
 
 sniffnet-packet-parser = { path = "lib/sniffnet-packet-parser", version = "0.2.1" }
+trinetra-ifstats = { path = "lib/trinetra-ifstats" }
 
 pcap.workspace = true
 etherparse.workspace = true
@@ -87,8 +89,13 @@ simple-dns = "0.13.1"
 ring = "0.17"
 interprocess = "2.4"
 psl = "2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 pelite = "0.10.0"
+# Internet Atlas (DNS via the system resolver; DB-IP City Lite download is gzip)
+hickory-resolver = "0.26.4"
+flate2 = "1.1.11"
+# Packet Laboratory: free-space check for rolling captures (all platforms)
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
 gag = "1.0.0"
@@ -118,7 +125,7 @@ winresource = "0.1.34"
 #═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 [workspace]
-members = [".", "lib/sniffnet-packet-parser", "desktop/src-tauri", "browser/native-host", "capture-helper", "linux-ebpf"]
+members = [".", "lib/sniffnet-packet-parser", "lib/trinetra-ifstats", "desktop/src-tauri", "browser/native-host", "capture-helper", "linux-ebpf"]
 default-members = [".", "lib/sniffnet-packet-parser"]
 
 #───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

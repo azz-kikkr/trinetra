@@ -1,8 +1,12 @@
-# Trinetra browser companion
+# Trinetra browser companion (retired)
+
+> **Retired as of Trinetra v0.3.0.** This extension and its native host are no longer shipped or
+> used by the app; the source is kept for reference. To remove a previously installed companion,
+> see [docs/INSTALL.md](../docs/INSTALL.md#removing-a-previously-installed-browser-companion).
 
 One shared extension for Firefox (Manifest V2) and for Chrome, Edge, Brave and Chromium
 (Manifest V3), on Windows, Linux and macOS. Safari is not supported yet
-([why](../docs/COMPATIBILITY.md#safari-blocked)).
+(see the v0.2.0 compatibility notes).
 
 Reports, per tab, which host names the browser loaded and from which server address, to the
 Trinetra app on this computer (native messaging). No URLs, paths, query strings,

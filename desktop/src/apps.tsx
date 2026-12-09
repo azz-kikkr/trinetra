@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { AppSummary } from "./api";
 import { formatBytes, formatRate } from "./api";
+import { Sigil, sigilReading } from "./cosmos/sigils";
+import type { Bins } from "./cosmos/flame";
 
 export const rateOf = (a: AppSummary) => a.bandwidth.rateIn + a.bandwidth.rateOut;
 export const totalOf = (a: AppSummary) => a.bandwidth.totalIn + a.bandwidth.totalOut;
@@ -107,27 +109,63 @@ interface RowProps {
   /** show session total instead of current rates */
   totals?: boolean;
   onOpen: (id: string) => void;
+  /** The app's sigil (Apps view); the icon then becomes a badge on it */
+  sigil?: Bins;
 }
 
-export function AppRow({ app: a, icon, share, totals, onOpen }: RowProps) {
+/** How lit a sigil is now: 0 idle (ember) … 1 very busy; log scale of the current rate. */
+/** 0..1: how lit an app's sigil is. A quiet second between bursts keeps a low glow; only an app
+ * with no connection active in the last 10 s fades to an ember (0). */
+export const glowOf = (a: AppSummary) =>
+  rateOf(a) > 0 ? Math.min(1, 0.3 + Math.log10(rateOf(a) + 1) / 8) : a.activeConnections > 0 ? 0.2 : 0;
+
+/** Download (glacier) then upload (alpenglow), together `share` of the bar. */
+export function SplitBar({ down, up, share, idle }: { down: number; up: number; share: number; idle?: boolean }) {
+  const t = down + up || 1;
+  const w = Math.max(1.5, share * 100);
+  return (
+    <span className="bar split">
+      {/* widths rounded to 0.5%: sub-pixel drift between polls would otherwise re-lay out every row each second */}
+      <span className={idle ? "fill idle" : "fill"} style={{ width: `${Math.round((w * down) / t * 2) / 2}%` }} />
+      <span className={idle ? "fill up idle" : "fill up"} style={{ width: `${Math.round((w * up) / t * 2) / 2}%` }} />
+    </span>
+  );
+}
+
+export function AppRow({ app: a, icon, share, totals, onOpen, sigil }: RowProps) {
   const label = totals
     ? `${displayName(a)}. ${formatBytes(totalOf(a))} since opening: ${formatBytes(a.bandwidth.totalIn)} downloaded, ${formatBytes(a.bandwidth.totalOut)} uploaded.`
     : `${displayName(a)}. ${formatRate(a.bandwidth.rateIn)} download, ${formatRate(a.bandwidth.rateOut)} upload, ${formatBytes(totalOf(a))} since opening. ${describe(a)}.`;
   return (
     <li>
-      <button type="button" className="app-row" aria-label={label} onClick={() => onOpen(a.id)}>
-        <AppIcon app={a} icon={icon} />
+      <button type="button" className={sigil ? "app-row with-sigil" : "app-row"} aria-label={sigil ? `${label} Pattern: ${sigilReading(sigil)}.` : label} onClick={() => onOpen(a.id)}>
+        {sigil ? (
+          <span className="sigil-slot">
+            <Sigil name={a.id} bins={sigil} size={52} level={glowOf(a)} />
+            <span className="sigil-badge">
+              <AppIcon app={a} icon={icon} size={20} />
+            </span>
+          </span>
+        ) : (
+          <AppIcon app={a} icon={icon} />
+        )}
         <span className="app-main" aria-hidden="true">
           <span className="app-name" title={a.path || undefined}>
             {displayName(a)}
           </span>
-          <span className="subtle">{describe(a)}</span>
-          <span className="bar">
-            <span
-              className={rateOf(a) > 0 || totals ? "fill" : "fill idle"}
-              style={{ width: `${Math.max(1.5, share * 100)}%` }}
-            />
+          <span className="subtle">
+            {sigil ? `${sigilReading(sigil)} · ${describe(a).toLowerCase()}` : describe(a)}
           </span>
+          {sigil ? (
+            <SplitBar down={a.bandwidth.totalIn} up={a.bandwidth.totalOut} share={share} />
+          ) : (
+            <span className="bar">
+              <span
+                className={rateOf(a) > 0 || totals ? "fill" : "fill idle"}
+                style={{ width: `${Math.max(1.5, share * 100)}%` }}
+              />
+            </span>
+          )}
         </span>
         <span className="app-rates" aria-hidden="true">
           {totals ? (
