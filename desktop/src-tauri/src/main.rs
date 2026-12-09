@@ -165,7 +165,7 @@ fn start_heartbeat(app: tauri::AppHandle) {
         loop {
             std::thread::sleep(Duration::from_millis(500));
             beat += 1;
-            if beat % 10 == 0 {
+            if beat.is_multiple_of(10) {
                 // locks held for seconds: a deadlock never finishes a wait, so it is caught here
                 let long = trinetra_core::backend::diag::long_holders(Duration::from_secs(5));
                 reported_holds.retain(|k| long.iter().any(|(id, _)| id == k));

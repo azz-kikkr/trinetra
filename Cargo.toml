@@ -89,7 +89,7 @@ simple-dns = "0.13.1"
 ring = "0.17"
 interprocess = "2.4"
 psl = "2"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 pelite = "0.10.0"
 # Internet Atlas (DNS via the system resolver; DB-IP City Lite download is gzip)
 hickory-resolver = "0.26.4"
