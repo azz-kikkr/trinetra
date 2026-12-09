@@ -103,7 +103,8 @@ export function binsOf(f: FingerprintInput, prev?: Bins): Bins {
     const lo = old / scale, hi = (old + 1) / scale, margin = 0.25 / scale;
     return raw >= lo - margin && raw < hi + margin ? old : fresh;
   };
-  const seedling = F.activeBuckets < 6;
+  // a single bucket says nothing about rhythm: show a name-only seedling until there are two
+  const seedling = F.activeBuckets < 2;
   const burstN = clamp(F.burst / 6, 0, 0.999);
   return {
     rhythm: keep(F.rhythm, 5, prev?.rhythm, bin5(F.rhythm)),
@@ -143,10 +144,11 @@ function symmetryOf(b: Bins): number {
   return b.active >= 4 ? 2 : 1;
 }
 
-// palette: night indigo → violet → glacier cyan (download) → ash → gold → alpenglow ember (upload)
+// palette: night indigo → blue → glacier cyan (download) → Neelkanth violet → magenta (two-way)
+// → alpenglow ember (upload) → deep red
 const PAL = [
-  [6, 4, 26], [60, 30, 140], [120, 80, 255], [60, 200, 255], [210, 240, 255],
-  [255, 236, 190], [255, 190, 90], [255, 110, 40], [200, 40, 30],
+  [6, 4, 26], [40, 34, 130], [70, 120, 255], [80, 210, 255], [150, 120, 255],
+  [225, 95, 225], [255, 150, 110], [255, 110, 40], [200, 40, 30],
 ];
 const LUT = (() => {
   const out = new Float32Array(256 * 3);
@@ -161,7 +163,14 @@ const LUT = (() => {
  * Renders a sigil into straight-alpha RGBA (`size`×`size`), transparent where there is no light.
  * Cost is roughly linear in `iters` (about 0.45 µs per iteration on a 2024 laptop).
  */
-export function renderSigil(name: string, b: Bins, size: number, iters: number): Uint8ClampedArray<ArrayBuffer> {
+export interface RenderOptions {
+  /** Tone-mapping gamma: higher lifts faint smoke, lower keeps only dense structure (small sizes) */
+  gamma?: number;
+  exposure?: number;
+  /** Share of the figure's radius that fills the tile */
+  fit?: number;
+}
+export function renderSigil(name: string, b: Bins, size: number, iters: number, opt: RenderOptions = {}): Uint8ClampedArray<ArrayBuffer> {
   const R = mulberry(hashStr(binsKey(name, b)));
   const N = (x: number) => x / 4; // bin → 0..1
   const services = b.seedling ? 1 : (1 << b.services) - 1;
@@ -237,7 +246,7 @@ export function renderSigil(name: string, b: Bins, size: number, iters: number):
   const radii: number[] = [];
   for (let i = 0; i < 6000; i++) if (step() && i > 20) radii.push(Math.hypot(x, y));
   radii.sort((a, b2) => a - b2);
-  const ext = radii[Math.floor(radii.length * 0.92)] || 1, scale = (size * 0.36) / ext;
+  const ext = radii[Math.floor(radii.length * (opt.fit ?? 0.92))] || 1, scale = (size * 0.36) / ext;
 
   const n = size * size, Ar = new Float32Array(n), Ag = new Float32Array(n), Ab = new Float32Array(n), An = new Float32Array(n);
   const half = size / 2, edge = size * 0.5;
@@ -259,7 +268,7 @@ export function renderSigil(name: string, b: Bins, size: number, iters: number):
   const sample: number[] = [];
   for (let i = 0; i < n; i += 3) if (An[i] > 0) sample.push(An[i]);
   sample.sort((a, b2) => a - b2);
-  const exposure = 6, gamma = 2.4;
+  const exposure = opt.exposure ?? 6, gamma = opt.gamma ?? 2.4;
   const nmax = sample[Math.floor(sample.length * 0.995)] || 1, lmax = Math.log1p(nmax * exposure);
   const out = new Uint8ClampedArray(n * 4);
   for (let i = 0; i < n; i++) {

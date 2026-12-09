@@ -5,6 +5,7 @@ import type { Target } from "./ui/target";
 
 export type Section =
   | "metro" // Network Metro, the home screen
+  | "bindu" // the observatory
   | "river" // Packet River
   | "atlas" // Internet Atlas
   | "lab" // Packet Laboratory

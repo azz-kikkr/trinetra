@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type { AppDetail as Detail, ConnectionSummary, NowSnapshot } from "./api";
 import { fetchAppDetail, formatAgo, formatBytes, placeName } from "./api";
-import { AppIcon, describe, displayName } from "./apps";
+import { AppIcon, describe, displayName, glowOf } from "./apps";
+import { Sigil, fetchFingerprints, sigilBins, sigilReading } from "./cosmos/sigils";
+import { useLivePoll } from "./glance/live";
 import Explorer from "./Explorer";
 import { Rate } from "./Now";
 import { networkRows, RankedList, serviceRows } from "./Sections";
@@ -173,6 +175,8 @@ export default function AppDetail({
   onIntel,
 }: Props) {
   const detail = useAppDetail(id);
+  const prints = useLivePoll(() => fetchFingerprints(4), [], 60_000).value;
+  const bins = sigilBins(id, prints?.find((f) => f.app === id));
 
   if (detail === undefined) return <p className="subtle">Loading…</p>;
   if (detail === null)
@@ -269,11 +273,30 @@ export default function AppDetail({
 
   return (
     <>
-      <header className="app-header">
-        <AppIcon app={app} icon={icon} size={56} />
+      <header className="app-header with-sigil">
+        <span className="sigil-hero" aria-hidden="true">
+          <Sigil name={app.id} bins={bins} size={132} level={glowOf(app)} detail />
+          <span className="sigil-badge">
+            <AppIcon app={app} icon={icon} size={28} />
+          </span>
+        </span>
         <div>
           <h1 tabIndex={-1}>{displayName(app)}</h1>
           <p className="subtle">{describe(app)}</p>
+          <p className="sigil-reading">
+            Its sigil: {sigilReading(bins)}
+          </p>
+          <details className="sigil-help">
+            <summary>How to read a sigil</summary>
+            <p>
+              The shape is drawn from this app’s last 4 hours of traffic, recorded on this computer. Regular, repeating
+              traffic folds into a mandala (more folds, more rhythm); a steady stream is mirrored; irregular bursts become
+              smoke. Reaching more services adds arms. Cool blue means mostly download, magenta two-way, ember mostly
+              upload. Smoky, broken light means the services were inferred rather than seen in the connections. Part of
+              the shape is fixed by the app’s name, so apps with little history still differ. The shape changes only
+              when the behaviour changes, at most once every 5 minutes; it glows while the app is active.
+            </p>
+          </details>
         </div>
       </header>
 

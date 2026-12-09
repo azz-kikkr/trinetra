@@ -3,7 +3,7 @@
 // once per history bucket); brightness is "now" (a CSS variable, no re-render of the flame).
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { binsKey, binsOf, reading, renderSigil, type Bins, type FingerprintInput } from "./flame";
+import { binsKey, binsOf, reading, renderSigil, type Bins, type FingerprintInput, type RenderOptions } from "./flame";
 import { useVisible } from "../glance/live";
 
 export type Fingerprint = FingerprintInput;
@@ -13,7 +13,9 @@ export const fetchFingerprints = (hours = 4) => invoke<Fingerprint[]>("app_finge
 const lastBins = new Map<string, Bins>();
 export function sigilBins(app: string, f: Fingerprint | undefined): Bins {
   const empty: Fingerprint = { app, down: [0], up: [0], services: 0, networks: 0, observedBytes: 0, total: 0 };
-  const b = binsOf(f ?? empty, lastBins.get(app));
+  if (!f) return binsOf(empty); // no history (yet): a seedling, and no influence on hysteresis
+  const prev = lastBins.get(app);
+  const b = binsOf(f, prev && !prev.seedling ? prev : undefined);
   if (lastBins.size > 400) lastBins.clear();
   lastBins.set(app, b);
   return b;
@@ -27,7 +29,7 @@ const waiting = new Map<string, ((img: ImageData | null) => void)[]>();
 let worker: Worker | null | undefined;
 let nextId = 1;
 const inflight = new Map<number, { key: string; started: number }>();
-const queue: { key: string; name: string; bins: Bins; size: number; iters: number }[] = [];
+const queue: { key: string; name: string; bins: Bins; size: number; iters: number; opt: RenderOptions }[] = [];
 const WORKER_TIMEOUT_MS = 8000;
 
 function getWorker(): Worker | null {
@@ -84,7 +86,7 @@ function pump() {
       const j = queue.shift()!;
       const id = nextId++;
       inflight.set(id, { key: j.key, started: performance.now() });
-      w.postMessage({ id, name: j.name, bins: j.bins, size: j.size, iters: j.iters });
+      w.postMessage({ id, name: j.name, bins: j.bins, size: j.size, iters: j.iters, opt: j.opt });
     }
     if (inflight.size) setTimeout(pump, WORKER_TIMEOUT_MS + 100);
     return;
@@ -100,7 +102,7 @@ function pump() {
     }
     let img: ImageData | null = null;
     try {
-      img = new ImageData(renderSigil(j.name, j.bins, j.size, Math.min(j.iters, 40000)), j.size, j.size);
+      img = new ImageData(renderSigil(j.name, j.bins, j.size, Math.min(j.iters, 60000), j.opt), j.size, j.size);
     } catch {
       img = null;
     }
@@ -110,7 +112,7 @@ function pump() {
   setTimeout(tick, 0);
 }
 
-function request(name: string, bins: Bins, size: number, iters: number, cb: (img: ImageData | null) => void) {
+function request(name: string, bins: Bins, size: number, iters: number, opt: RenderOptions, cb: (img: ImageData | null) => void) {
   const key = `${binsKey(name, bins)}@${size}`;
   const hit = cache.get(key);
   if (hit) {
@@ -123,7 +125,7 @@ function request(name: string, bins: Bins, size: number, iters: number, cb: (img
   list.push(cb);
   waiting.set(key, list);
   if (!pendingJobs.has(key)) {
-    const job = { key, name, bins, size, iters };
+    const job = { key, name, bins, size, iters, opt };
     pendingJobs.set(key, job);
     queue.push(job);
     pump();
@@ -142,13 +144,15 @@ export function Sigil({ name, bins, size, level = 1, detail = false }: { name: s
   const canvas = useRef<HTMLCanvasElement>(null);
   const visible = useVisible();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const px = Math.min(detail ? 480 : 128, Math.round(size * dpr));
-  const iters = detail ? 700_000 : Math.round(px * px * 9);
+  // small sigils: render at 2× and keep only the dense structure (low gamma), so they stay crisp
+  const px = detail ? Math.min(480, Math.round(size * dpr)) : Math.min(128, Math.round(size * 2));
+  const iters = detail ? 700_000 : Math.min(160_000, px * px * 14);
+  const opt: RenderOptions = detail ? { gamma: 2.0 } : { gamma: 1.4, exposure: 3, fit: 0.8 };
   const key = binsKey(name, bins);
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!visible) return;
-    return request(name, bins, px, iters, (img) => {
+    return request(name, bins, px, iters, opt, (img) => {
       const c = canvas.current;
       if (!c || !img) return;
       c.width = img.width;
@@ -161,7 +165,7 @@ export function Sigil({ name, bins, size, level = 1, detail = false }: { name: s
   return (
     <canvas
       ref={canvas}
-      className={ready ? "sigil ready" : "sigil"}
+      className={`sigil${ready ? " ready" : ""}${level <= 0 ? " idle" : ""}`}
       aria-hidden="true"
       style={{ width: size, height: size, ["--glow" as string]: String(Math.max(0, Math.min(1, level))) }}
     />

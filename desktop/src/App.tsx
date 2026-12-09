@@ -10,9 +10,11 @@ import mark from "./assets/mark.png";
 import { CaptureNotice } from "./Now";
 import Intel from "./Intel";
 import Welcome from "./Welcome";
-import { History, Networks, ServicePage, Services } from "./Sections";
+import { History, Networks, ServicePage } from "./Sections";
+import ServicesView from "./cosmos/ServicesView";
 import { NavContext, type Frame, type Nav, type Section } from "./nav";
 import Metro from "./metro/Metro";
+import Bindu from "./bindu/Bindu";
 import River from "./river/River";
 import Atlas from "./atlas/Atlas";
 import Lab from "./lab/Lab";
@@ -22,6 +24,7 @@ import { targetLabel } from "./ui/target";
 
 const SECTIONS: { id: Section; label: string; glyph: string }[] = [
   { id: "metro", label: "Metro", glyph: "M5 6a2 2 0 1 0 0 .1M19 18a2 2 0 1 0 0 .1M5 6h7l4 12h3M12 6v12" },
+  { id: "bindu", label: "Bindu", glyph: "M2 12c4-6.5 16-6.5 20 0-4 6.5-16 6.5-20 0zM12 8.5c1.2 1 1.2 6 0 7-1.2-1-1.2-6 0-7z" },
   { id: "river", label: "River", glyph: "M3 8c3-3 6 3 9 0s6 3 9 0M3 16c3-3 6 3 9 0s6 3 9 0" },
   { id: "atlas", label: "Atlas", glyph: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" },
   { id: "lab", label: "Packets", glyph: "M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-10V3" },
@@ -176,6 +179,7 @@ export default function App() {
             : NAV.find((s) => s.id === f.section)!.label;
 
   let page;
+  const immersive = onboarded && !!snapshot && top.section === "bindu";
   if (!onboarded) {
     page = (
       <Welcome
@@ -198,6 +202,8 @@ export default function App() {
     );
   } else if (top.section === "atlas") {
     page = <Atlas target={top.target} tab={top.atlasTab} />;
+  } else if (top.section === "bindu") {
+    page = <Bindu appName={appName} icons={icons} />;
   } else if (top.section === "river") {
     page = <River filter={top.filter} />;
   } else if (top.section === "lab") {
@@ -226,7 +232,7 @@ export default function App() {
   } else if (top.section === "apps") {
     page = <AllApps s={snapshot} icons={icons} onOpenApp={openApp} />;
   } else if (top.section === "services") {
-    page = <Services appName={appName} onOpenService={openService} />;
+    page = <ServicesView appName={appName} onOpenService={openService} />;
   } else if (top.section === "networks") {
     page = <Networks appName={appName} />;
   } else if (top.section === "history") {
@@ -275,16 +281,20 @@ export default function App() {
           </div>
         )}
       </nav>
-      <main className="content" ref={content}>
-        <div className="page">
-          {stack.length > 1 && (
-            <button type="button" className="back" onClick={back}>
-              <span aria-hidden="true">‹ </span>
-              {label(stack[stack.length - 2])}
-            </button>
-          )}
-          {page}
-        </div>
+      <main className={immersive ? "content immersive" : "content"} ref={content}>
+        {immersive ? (
+          page
+        ) : (
+          <div className="page">
+            {stack.length > 1 && (
+              <button type="button" className="back" onClick={back}>
+                <span aria-hidden="true">‹ </span>
+                {label(stack[stack.length - 2])}
+              </button>
+            )}
+            {page}
+          </div>
+        )}
       </main>
       <ContextMenuHost />
       <SearchHost />

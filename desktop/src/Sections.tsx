@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Bandwidth from "./history/Bandwidth";
+import Planet from "./cosmos/Planet";
 import type { HistorySnapshot, NetworkTotal, ServiceDetail, ServiceTotal, WebsiteSummary } from "./api";
 import {
   fetchBrowser,
@@ -231,17 +232,33 @@ export function ServicePage({ name, appName, onOpenApp }: { name: string; appNam
 }
 
 export function Networks({ appName }: { appName: (id: string) => string }) {
-  const networks = usePoll(fetchNetworks, []);
+  const [mode, setMode] = useState<"planet" | "list">(() => (localStorage.getItem("trinetra.networksMode") === "list" ? "list" : "planet"));
+  const networks = usePoll(fetchNetworks, [], mode === "list" ? 2000 : 60_000);
+  const pick = (m: "planet" | "list") => {
+    localStorage.setItem("trinetra.networksMode", m);
+    setMode(m);
+  };
   return (
     <>
-      <header className="page-header">
-        <h1 tabIndex={-1}>Networks</h1>
-        <p className="subtle">
-          Autonomous systems that host or carry your traffic, from the bundled DB-IP Lite database. A network operator is
-          not the service you used: a video can be served from your ISP’s network.
-        </p>
+      <header className="page-header networks-header">
+        <div>
+          <h1 tabIndex={-1}>Networks</h1>
+          <p className="subtle">
+            {mode === "planet"
+              ? "Where your traffic is estimated to be, by country of the remote address. Not routes, and not where a server or person is."
+              : "Autonomous systems that host or carry your traffic, from the bundled DB-IP Lite database. A network operator is not the service you used: a video can be served from your ISP’s network."}
+          </p>
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="View">
+          <button type="button" role="radio" aria-checked={mode === "planet"} onClick={() => pick("planet")}>
+            Planet
+          </button>
+          <button type="button" role="radio" aria-checked={mode === "list"} onClick={() => pick("list")}>
+            Operators
+          </button>
+        </div>
       </header>
-      <RankedList rows={networkRows(networks ?? [], appName)} empty="No traffic recorded yet." />
+      {mode === "planet" ? <Planet appName={appName} /> : <RankedList rows={networkRows(networks ?? [], appName)} empty="No traffic recorded yet." />}
     </>
   );
 }
