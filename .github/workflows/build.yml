@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [dev/v0.2, dev/v0.3, main]
+    branches: [dev/v0.2, dev/v0.3, dev/v0.4, main]
   pull_request:
   workflow_dispatch:
 
