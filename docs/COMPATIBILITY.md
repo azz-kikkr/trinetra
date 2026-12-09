@@ -1,6 +1,6 @@
-# Platform compatibility (v0.3.0-rc.4)
+# Platform compatibility (v0.4.0-rc.1)
 
-> v0.3.0-rc.4 is a release candidate. The capture, attribution and browser rows below were
+> v0.4.0-rc.1 is a release candidate. The capture, attribution and browser rows below were
 > validated on v0.2.0 and are carried over until the consolidated v0.3 validation; new v0.3
 > features are listed under [Trinetra Glance](#trinetra-glance) and are **not validated** until
 > stated otherwise.

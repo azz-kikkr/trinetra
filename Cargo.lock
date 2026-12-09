@@ -7097,7 +7097,7 @@ dependencies = [
 
 [[package]]
 name = "sniffnet"
-version = "0.3.0-rc.4"
+version = "0.4.0-rc.1"
 dependencies = [
  "async-channel",
  "clap",
@@ -8311,7 +8311,7 @@ dependencies = [
 
 [[package]]
 name = "trinetra"
-version = "0.3.0-rc.4"
+version = "0.4.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "rfd",
