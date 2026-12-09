@@ -463,6 +463,11 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
   // labels that would overprint a busier node's label or orb are hidden until pointed at
   const maxNode = Math.max(1, ...nodes.map(bytesOf));
   const orbR = (n: BNode) => (n.kind === "app" ? 17 : 6 + 9 * Math.sqrt(bytesOf(n) / maxNode));
+  // network names drop their AS number unless two networks would then read the same
+  const bare = (n: BNode) => n.label.replace(/\s*\(AS\d+\)$/, "");
+  const bareCount = new Map<string, number>();
+  for (const n of nodes) if (n.kind === "network") bareCount.set(bare(n), (bareCount.get(bare(n)) ?? 0) + 1);
+  const shownName = (n: BNode) => (n.kind === "network" && (bareCount.get(bare(n)) ?? 0) < 2 ? bare(n) : n.label);
   const hiddenLabels = new Set<string>();
   const labelWidth = new Map<string, number>();
   if (G) {
@@ -480,7 +485,7 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
       if (!p) continue;
       const r = orbR(n);
       const below = n.kind !== "network";
-      const tw = Math.min(n.label.length * 6.6, narrow ? 96 : below ? 130 : 112) + 4;
+      const tw = Math.min(shownName(n).length * 6.6, narrow ? 96 : below ? 130 : 112) + 4;
       const own = (b: Box) => b[0] === p.x - 10 && b[1] === p.y - 10;
       const others = taken.filter((b) => !own(b));
       if (below) {
@@ -587,7 +592,7 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
                       ) : null}
                     </span>
                     <span className="bindu-label" aria-hidden="true">
-                      <span className="bindu-name" style={labelWidth.has(n.id) ? { maxWidth: labelWidth.get(n.id) } : undefined}>{n.kind === "network" ? n.label.replace(/\s*\(AS\d+\)$/, "") : n.label}</span>
+                      <span className="bindu-name" style={labelWidth.has(n.id) ? { maxWidth: labelWidth.get(n.id) } : undefined}>{shownName(n)}</span>
                       <span className="bindu-bytes">{formatBytes(bytesOf(n))}</span>
                     </span>
                   </button>
