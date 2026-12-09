@@ -467,6 +467,51 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
     nodes.filter((n) => n.kind === k).sort((a, b) => (angles.current[k].get(a.id) ?? 0) - (angles.current[k].get(b.id) ?? 0)),
   );
 
+  // labels that would overprint a busier node's label or orb are hidden until pointed at
+  const maxNode = Math.max(1, ...nodes.map(bytesOf));
+  const orbR = (n: BNode) => (n.kind === "app" ? 17 : 6 + 9 * Math.sqrt(bytesOf(n) / maxNode));
+  const hiddenLabels = new Set<string>();
+  const labelWidth = new Map<string, number>();
+  if (G) {
+    type Box = [number, number, number, number];
+    const narrow = window.innerWidth <= 1240;
+    const hit = (a: Box, b: Box) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    // other labels, and the cores of app orbs (their icons), are obstacles
+    const taken: Box[] = nodes.flatMap((n) => {
+      const p = G.pos.get(n.id);
+      const r = n.kind === "app" ? 10 : 0;
+      return p && r ? [[p.x - r, p.y - r, p.x + r, p.y + r] as Box] : [];
+    });
+    for (const n of [...nodes].sort((a, b) => bytesOf(b) - bytesOf(a))) {
+      const p = G.pos.get(n.id);
+      if (!p) continue;
+      const r = orbR(n);
+      const below = n.kind !== "network";
+      const tw = Math.min(n.label.length * 6.6, narrow ? 96 : below ? 130 : 112) + 4;
+      const own = (b: Box) => b[0] === p.x - 10 && b[1] === p.y - 10;
+      const others = taken.filter((b) => !own(b));
+      if (below) {
+        // a label under its orb narrows (with an ellipsis) to fit between its neighbours
+        const top = p.y + r + 3, bottom = top + 30;
+        let half = tw / 2;
+        for (const b of others) {
+          if (b[1] >= bottom || b[3] <= top) continue;
+          half = Math.min(half, b[0] >= p.x ? b[0] - p.x : b[2] <= p.x ? p.x - b[2] : 0);
+        }
+        half -= 3;
+        if (half < 26) hiddenLabels.add(n.id);
+        else {
+          if (half * 2 < tw) labelWidth.set(n.id, Math.floor(half * 2));
+          taken.push([p.x - half, top, p.x + half, bottom]);
+        }
+      } else {
+        const box: Box = Math.cos(p.a) >= 0 ? [p.x + r + 7, p.y - 15, p.x + r + 7 + tw, p.y + 15] : [p.x - r - 7 - tw, p.y - 15, p.x - r - 7, p.y + 15];
+        if (others.some((b) => hit(b, box))) hiddenLabels.add(n.id);
+        else taken.push(box);
+      }
+    }
+  }
+
   const open_ = (n: BNode) => {
     if (n.id.startsWith("more:")) return nav.push({ section: "metro" });
     if (n.kind === "app") nav.openApp(n.key);
@@ -520,9 +565,8 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
               ordered.map((n) => {
                 const p = G.pos.get(n.id);
                 if (!p) return null;
-                const maxNode = Math.max(1, ...nodes.map(bytesOf));
-                const r = n.kind === "app" ? 17 : 6 + 9 * Math.sqrt(bytesOf(n) / maxNode);
-                const outward = n.kind !== "network" ? "below" : Math.cos(p.a) >= 0 ? "right" : "left";
+                const r = orbR(n);
+                const outward = `${n.kind !== "network" ? "below" : Math.cos(p.a) >= 0 ? "right" : "left"}${hiddenLabels.has(n.id) ? " crowded" : ""}`;
                 const dim = lit && !lit.has(n.id);
                 const word = n.kind === "app" ? "App" : n.kind === "service" ? "Service" : "Network";
                 return (
@@ -550,7 +594,7 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
                       ) : null}
                     </span>
                     <span className="bindu-label" aria-hidden="true">
-                      <span className="bindu-name">{n.kind === "network" ? n.label.replace(/\s*\(AS\d+\)$/, "") : n.label}</span>
+                      <span className="bindu-name" style={labelWidth.has(n.id) ? { maxWidth: labelWidth.get(n.id) } : undefined}>{n.kind === "network" ? n.label.replace(/\s*\(AS\d+\)$/, "") : n.label}</span>
                       <span className="bindu-bytes">{formatBytes(bytesOf(n))}</span>
                     </span>
                   </button>
