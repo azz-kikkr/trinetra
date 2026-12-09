@@ -244,4 +244,6 @@ and country data: **IP Geolocation by [DB-IP](https://db-ip.com)** (CC BY 4.0). 
 [Npcap](https://npcap.com) (installed separately). Full details in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
+Built by [Yuvdeep Singh](https://yuvdeep.com/).
+
 *Trinetra* (त्रिनेत्र), the third eye: seeing beyond ordinary perception.
