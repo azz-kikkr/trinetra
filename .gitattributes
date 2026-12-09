@@ -3,6 +3,9 @@
 
 *.bmp               binary
 *.png               binary
+*.gif               binary
+*.mmdb              binary
+*.webp              binary
 *.jpg               binary
 *.icns              binary
 *.ico               binary
