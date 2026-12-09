@@ -95,17 +95,6 @@ jobs:
           Copy-Item packaging/windows/README-portable.txt "$dir/README.txt"
           Compress-Archive -Path $dir -DestinationPath "target/release/bundle/Trinetra_${version}_x64-portable.zip" -Force
           Get-ChildItem target/release/bundle/*.zip
-      - name: Single instance (installed app, Windows)
-        if: runner.os == 'Windows'
-        timeout-minutes: 10
-        shell: pwsh
-        run: |
-          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
-          if (-not $p.WaitForExit(180000)) { throw "installer timed out" }
-          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/test/single-instance.ps1
-          if ($LASTEXITCODE -ne 0) { throw "single-instance test failed" }
-          Get-Process trinetra -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Launch the app and take a screenshot (Linux, macOS)
         if: runner.os != 'Windows' && !matrix.target
         timeout-minutes: 5
@@ -140,6 +129,18 @@ jobs:
             ${{ env.OUT }}/bundle/appimage/*.AppImage
             ${{ env.OUT }}/bundle/dmg/*.dmg
             screenshot-*.png
+      # after the upload, so a failing test still leaves the installer to inspect (the job fails)
+      - name: Single instance (installed app, Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(180000)) { throw "installer timed out" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/test/single-instance.ps1
+          if ($LASTEXITCODE -ne 0) { throw "single-instance test failed" }
+          Get-Process trinetra -ErrorAction SilentlyContinue | Stop-Process -Force
 
   # One checksum file over every release artifact of this run
   checksums:

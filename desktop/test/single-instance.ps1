@@ -147,9 +147,12 @@ $wv = WebViews
 if (-not $reachable) {
   "  DevTools not reachable: $($wv.Count) WebView2 process(es) for Trinetra, $(@($wv | Where-Object { $_.CommandLine -like '*remote-debugging-port=9333*' }).Count) with the debugging port"
 }
-if (-not $reachable -and $wv.Count -eq 0) {
-  # no WebView2 browser at all: there is no page to send Quit through (seen on CI runners only)
-  "  SKIPPED: Quit through the app page (no WebView2 browser process); Quit was not tested here"
+$withPort = @($wv | Where-Object { $_.CommandLine -like '*remote-debugging-port=9333*' }).Count
+if (-not $reachable -and $withPort -eq 0) {
+  # the harness could not enable DevTools (WebView2 ignored the variable; seen on CI runners), so
+  # there is no way to send Quit: this step is not executed, which is reported, not passed
+  "  NOT EXECUTED: Quit through the app page (WebView2 started without the debugging port here)"
+  try { "  WebView2 policies: " + ((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\*' -ErrorAction Stop | Out-String).Trim()) } catch { "  WebView2 policies: none" }
 } else {
   Check $reachable "the app page is reachable to send Quit"
   $sent = $null
@@ -177,7 +180,13 @@ foreach ($state in 'open', 'closed', 'minimized') {
     if ($state -eq 'minimized') { foreach ($h in (MainWindows)) { [W3.U]::ShowWindow($h, 6) | Out-Null } }
     Start-Process $l  # ShellExecute on the shortcut, as the shell does for a click
     $ok = WaitFor { $w = MainWindows; $w.Count -eq 1 -and -not [W3.U]::IsIconic($w[0]) } 20
-    Check ($ok -and (Procs).Count -eq 1 -and (Procs)[0].Id -eq $pid0) "$state window + $(Split-Path (Split-Path $l) -Leaf)\$(Split-Path $l -Leaf): one process, one restored window"
+    $okJ = $ok -and (Procs).Count -eq 1 -and (Procs)[0].Id -eq $pid0
+    Check $okJ "$state window + $(Split-Path (Split-Path $l) -Leaf)\$(Split-Path $l -Leaf): one process, one restored window"
+    if (-not $okJ) {
+      "    original pid $pid0; now: " + ((Procs | ForEach-Object { "$($_.Id) started $($_.StartTime.ToString('HH:mm:ss.fff'))" }) -join '; ') + "; at $((Get-Date).ToString('HH:mm:ss.fff'))"
+      foreach ($h in (MainWindows)) { "    main window iconic=$([W3.U]::IsIconic($h)) visible=$([W3.U]::IsWindowVisible($h))" }
+      if ((MainWindows).Count -eq 0) { "    no main window" }
+    }
   }
 }
 # login start while running, exactly as the Run entry is written: "<exe>" --background
