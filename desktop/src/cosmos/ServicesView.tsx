@@ -9,6 +9,9 @@ import { SplitBar } from "../apps";
 import { Sigil, fetchFingerprints, sigilBins } from "./sigils";
 
 const total = (s: ServiceTotal) => s.bytesIn + s.bytesOut;
+const ROWS = 40;
+// star radius, quantised so the layout only changes when a size visibly does
+const radius = (t: number, max: number) => Math.round((3 + 22 * Math.sqrt(t / max)) * 2) / 2;
 const short = (t: string) => (t.length > 22 ? `${t.slice(0, 21)}…` : t);
 type Evidence = "seen" | "inferred" | "unnamed" | "shared";
 const evidenceOf = (s: ServiceTotal): Evidence =>
@@ -35,6 +38,7 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
   const prints = useLivePoll(() => fetchFingerprints(4), [], 60_000).value;
   const byApp = useMemo(() => new Map((prints ?? []).map((f) => [f.app, f])), [prints]);
   const [hover, setHover] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
   const list = (services ?? []).filter((s) => total(s) > 0);
   const max = Math.max(1, ...list.map(total));
   const sum = list.reduce((t, s) => t + total(s), 0) || 1;
@@ -47,7 +51,7 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
     const boxes: [number, number, number, number][] = [];
     const hits = (b: [number, number, number, number]) => boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
     list.slice(0, 70).forEach((sv, i) => {
-      const r = 3 + 22 * Math.sqrt(total(sv) / max);
+      const r = radius(total(sv), max);
       const a = i * GOLD;
       for (let d = 0; d < 900; d += 2) {
         const x = W / 2 + Math.cos(a + d * 0.004) * d * 2.4, y = H / 2 + Math.sin(a + d * 0.004) * d * 0.72;
@@ -64,7 +68,7 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
       }
     });
     return placed;
-  }, [list.map((x) => x.name + total(x)).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list.slice(0, 70).map((x) => x.name + "@" + radius(total(x), max)).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -109,7 +113,7 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
             </figcaption>
           </figure>
           <ul className="svc-list" role="list">
-            {list.map((s) => {
+            {(all ? list : list.slice(0, ROWS)).map((s) => {
               const e = evidenceOf(s);
               return (
                 <li key={s.name}>
@@ -151,6 +155,11 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
               );
             })}
           </ul>
+          {list.length > ROWS && (
+            <button type="button" className="link svc-all" onClick={() => setAll(!all)}>
+              {all ? `Show the top ${ROWS}` : `Show all ${list.length} services`}
+            </button>
+          )}
         </>
       )}
     </>

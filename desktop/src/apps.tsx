@@ -114,7 +114,10 @@ interface RowProps {
 }
 
 /** How lit a sigil is now: 0 idle (ember) … 1 very busy; log scale of the current rate. */
-export const glowOf = (a: AppSummary) => (rateOf(a) <= 0 ? 0 : Math.min(1, 0.3 + Math.log10(rateOf(a) + 1) / 8));
+/** 0..1: how lit an app's sigil is. A quiet second between bursts keeps a low glow; only an app
+ * with no connection active in the last 10 s fades to an ember (0). */
+export const glowOf = (a: AppSummary) =>
+  rateOf(a) > 0 ? Math.min(1, 0.3 + Math.log10(rateOf(a) + 1) / 8) : a.activeConnections > 0 ? 0.2 : 0;
 
 /** Download (glacier) then upload (alpenglow), together `share` of the bar. */
 export function SplitBar({ down, up, share, idle }: { down: number; up: number; share: number; idle?: boolean }) {

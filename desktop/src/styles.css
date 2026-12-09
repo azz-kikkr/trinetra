@@ -847,3 +847,10 @@ html.bindu-full .sidebar { display: none; }
   display: flex; flex-direction: column; gap: 2px; }
 .gap-notice strong { color: var(--text); font-weight: 600; }
 .gap-notice.open { border-color: var(--alpenglow, #ff9a6a); background: rgba(255, 154, 106, 0.08); }
+.svc-all { margin: 12px 4px; }
+@media (max-width: 1240px) {
+  .bindu { grid-template-columns: 1fr 230px; }
+  .bindu-legend { display: none; }
+  .bindu-name { max-width: 96px; font-size: 12px; }
+  .bindu-node.below .bindu-name { max-width: 96px; }
+}

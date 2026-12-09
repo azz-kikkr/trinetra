@@ -62,13 +62,18 @@ export function features(f: FingerprintInput) {
   const sum = tot.reduce((a, b) => a + b, 0);
   const mean = sum / n || 1;
   const sd = Math.sqrt(tot.reduce((a, b) => a + (b - mean) ** 2, 0) / n);
+  // Rhythm = periodicity: autocorrelation of the bucket-to-bucket changes at lags of 10–60 min.
+  // (On the raw series, lag 1 mostly measures persistence: any app busy for an hour looked
+  // "rhythmic", and nearly every sigil became the same mandala.)
+  const diff = tot.slice(1).map((v, i) => v - tot[i]);
+  const dm = diff.reduce((a, b) => a + b, 0) / Math.max(1, diff.length);
   let rhythm = 0;
-  for (let lag = 1; lag <= 8; lag++) {
+  for (let lag = 2; lag <= 12; lag++) {
     let num = 0, d1 = 0, d2 = 0;
-    for (let i = 0; i + lag < tot.length; i++) {
-      num += (tot[i] - mean) * (tot[i + lag] - mean);
-      d1 += (tot[i] - mean) ** 2;
-      d2 += (tot[i + lag] - mean) ** 2;
+    for (let i = 0; i + lag < diff.length; i++) {
+      num += (diff[i] - dm) * (diff[i + lag] - dm);
+      d1 += (diff[i] - dm) ** 2;
+      d2 += (diff[i + lag] - dm) ** 2;
     }
     rhythm = Math.max(rhythm, num / (Math.sqrt(d1 * d2) || 1));
   }
@@ -147,8 +152,8 @@ function symmetryOf(b: Bins): number {
 // palette: night indigo → blue → glacier cyan (download) → Neelkanth violet → magenta (two-way)
 // → alpenglow ember (upload) → deep red
 const PAL = [
-  [6, 4, 26], [40, 34, 130], [70, 120, 255], [80, 210, 255], [150, 120, 255],
-  [225, 95, 225], [255, 150, 110], [255, 110, 40], [200, 40, 30],
+  [30, 26, 90], [60, 70, 200], [80, 140, 255], [110, 220, 255], [170, 150, 255],
+  [240, 130, 240], [255, 185, 140], [255, 150, 80], [255, 105, 70],
 ];
 const LUT = (() => {
   const out = new Float32Array(256 * 3);
@@ -276,10 +281,11 @@ export function renderSigil(name: string, b: Bins, size: number, iters: number, 
     if (d <= 0) continue;
     const a = Math.pow(clamp(Math.log1p(d * exposure) / lmax, 0, 1.3), 1 / gamma);
     // straight alpha: the light's colour, and how much of it there is
-    const o = i * 4, k = Math.max(1, a);
-    out[o] = Math.min(255, (Ar[i] / d) * k);
-    out[o + 1] = Math.min(255, (Ag[i] / d) * k);
-    out[o + 2] = Math.min(255, (Ab[i] / d) * k);
+    // the densest light burns towards white, as in a flame
+    const o = i * 4, hot = clamp((a - 0.72) * 2.2, 0, 0.75);
+    out[o] = Ar[i] / d + (255 - Ar[i] / d) * hot;
+    out[o + 1] = Ag[i] / d + (255 - Ag[i] / d) * hot;
+    out[o + 2] = Ab[i] / d + (255 - Ab[i] / d) * hot;
     out[o + 3] = Math.min(255, a * 255);
   }
   return out;

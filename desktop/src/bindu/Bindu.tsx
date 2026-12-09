@@ -126,8 +126,8 @@ function hsl(h: number, s: number, l: number): string {
 }
 /** An app's identity hue: stable from its id, so it never changes with rank. */
 export const appHue = (id: string) => (hashStr(id) % 1000) / 1000;
-const SERVICE_COLOUR = "hsl(195 60% 86%";
-const NETWORK_COLOUR = "hsl(262 70% 74%";
+const SERVICE_COLOUR = "hsl(192 85% 78%";
+const NETWORK_COLOUR = "hsl(266 85% 72%";
 const colourOf = (n: BNode, a: number) =>
   n.kind === "app" ? `${hsl(appHue(n.key || n.id), n.id.startsWith("more:") ? 0.05 : 0.85, 0.62)} / ${a})` : `${n.kind === "service" ? SERVICE_COLOUR : NETWORK_COLOUR} / ${a})`;
 
@@ -181,8 +181,32 @@ function drawField(ctx: CanvasRenderingContext2D, G: Geometry, nodes: BNode[], e
     ctx.quadraticCurveTo(...px(r0 + len * 0.5, -wdt), ...px(r0, 0));
     ctx.fill();
   }
-  // filaments
   ctx.lineCap = "round";
+  // rays: from the eye to each app, as many as its share of the window's bytes (the app's colour)
+  for (const n of nodes) {
+    if (n.kind !== "app") continue;
+    const p = G.pos.get(n.id);
+    if (!p) continue;
+    const t = Math.sqrt(bytesOf(n) / maxApp);
+    const k = Math.round(lighter ? 2 + 6 * t : 6 + 30 * t);
+    const alpha = (0.1 + 0.25 * t) * (focus ? (focus.has(n.id) ? 1.6 : 0.08) : 1);
+    const R = mulberry(hashStr("ray>" + n.id));
+    const x0 = G.cx + Math.cos(p.a) * 26, y0 = G.cy + Math.sin(p.a) * 26;
+    const dx = p.x - x0, dy = p.y - y0, dist = Math.hypot(dx, dy) || 1, nx = -dy / dist, ny = dx / dist;
+    const grad = ctx.createLinearGradient(x0, y0, p.x, p.y);
+    grad.addColorStop(0, colourOf(n, alpha * 0.4));
+    grad.addColorStop(1, colourOf(n, alpha));
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 1;
+    for (let i = 0; i < k; i++) {
+      const s1 = (R() - 0.5) * dist * 0.5, s2 = (R() - 0.5) * dist * 0.3;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.bezierCurveTo(x0 + dx * 0.33 + nx * s1, y0 + dy * 0.33 + ny * s1, x0 + dx * 0.7 + nx * s2, y0 + dy * 0.7 + ny * s2, p.x, p.y);
+      ctx.stroke();
+    }
+  }
+  // filaments
   for (const e of edges) {
     const a = byId.get(e.from), b = byId.get(e.to);
     const p0 = G.pos.get(e.from), p1 = G.pos.get(e.to);
@@ -191,8 +215,8 @@ function drawField(ctx: CanvasRenderingContext2D, G: Geometry, nodes: BNode[], e
     const share = e.bytes / (first ? appTotal : svcTotal);
     const lit = onPath(e);
     const n = Math.round(Math.min(lighter ? 12 : 45, Math.max(lighter ? 2 : 5, Math.sqrt(share) * (lighter ? 30 : 90))));
-    const depth = first ? 1 : 0.45;
-    const alpha = Math.min(0.5, Math.max(0.16, (0.9 / Math.sqrt(n)) * (0.25 + 0.75 * Math.pow(share, 0.3)))) * depth * (focus ? (lit ? 1.8 : 0.06) : 1);
+    const depth = first ? 1 : 0.6;
+    const alpha = Math.min(0.6, Math.max(0.22, (1.1 / Math.sqrt(n)) * (0.3 + 0.7 * Math.pow(share, 0.3)))) * depth * (focus ? (lit ? 1.6 : 0.06) : 1);
     const ev = e.evidence, evT = ev[0] + ev[1] + ev[2] || 1;
     const nObserved = Math.round((n * ev[0]) / evT), nInferred = Math.round((n * ev[1]) / evT);
     const R = mulberry(hashStr(e.from + ">" + e.to));
@@ -204,7 +228,7 @@ function drawField(ctx: CanvasRenderingContext2D, G: Geometry, nodes: BNode[], e
     for (let i = 0; i < n; i++) {
       // observed: continuous; inferred: broken; unknown: sparse dots (a cooler, smokier thread)
       ctx.setLineDash(i < nObserved ? [] : i < nObserved + nInferred ? [3, 4] : [1, 6]);
-      ctx.lineWidth = i < nObserved ? 1 : 0.85;
+      ctx.lineWidth = i < nObserved ? 1.2 : 0.9;
       const s1 = (R() - 0.5) * dist * 0.38, s2 = (R() - 0.5) * dist * 0.38;
       // bend through the space between the orbits, like a current
       const swirl = (R() - 0.5) * 0.25 * dist;
@@ -225,10 +249,10 @@ function drawField(ctx: CanvasRenderingContext2D, G: Geometry, nodes: BNode[], e
     const p = G.pos.get(nd.id);
     if (!p) continue;
     const dim = focus && !focus.has(nd.id) ? 0.2 : 1;
-    const r = 10 + 26 * Math.sqrt(bytesOf(nd) / maxNode);
+    const r = 14 + 26 * Math.sqrt(bytesOf(nd) / maxNode);
     const gl = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.6);
-    gl.addColorStop(0, colourOf(nd, 0.55 * dim));
-    gl.addColorStop(0.35, colourOf(nd, 0.22 * dim));
+    gl.addColorStop(0, colourOf(nd, 0.85 * dim));
+    gl.addColorStop(0.3, colourOf(nd, 0.4 * dim));
     gl.addColorStop(1, colourOf(nd, 0));
     ctx.fillStyle = gl;
     ctx.beginPath();
@@ -352,8 +376,8 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
   // geometry; angles persist across ticks so nothing jumps
   const G: Geometry | null = useMemo(() => {
     if (!w || !h) return null;
-    // leave room for the outer labels at the sides
-    const S = Math.max(120, Math.min(w / 2 - 130, h / 2 - 40));
+    // labels need room beside the outer ring; a narrow stage gives them less, and shorter names
+    const S = Math.max(120, Math.min(w / 2 - (w < 720 ? 124 : 130), h / 2 - 40));
     const cx = w / 2, cy = h / 2;
     const radius = { app: S * 0.42, service: S * 0.71, network: S * 0.98 };
     const pos = new Map<string, { x: number; y: number; a: number }>();
@@ -498,7 +522,7 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
                 if (!p) return null;
                 const maxNode = Math.max(1, ...nodes.map(bytesOf));
                 const r = n.kind === "app" ? 17 : 6 + 9 * Math.sqrt(bytesOf(n) / maxNode);
-                const outward = n.kind === "app" ? "below" : Math.cos(p.a) >= 0 ? "right" : "left";
+                const outward = n.kind !== "network" ? "below" : Math.cos(p.a) >= 0 ? "right" : "left";
                 const dim = lit && !lit.has(n.id);
                 const word = n.kind === "app" ? "App" : n.kind === "service" ? "Service" : "Network";
                 return (

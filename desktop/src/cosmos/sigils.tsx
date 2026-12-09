@@ -1,7 +1,7 @@
 // Sigils in the UI: a bounded cache of rendered images, a worker queue with a main-thread fallback,
 // and the <Sigil> element. Shape is identity (recomputed only when an app's bins change, at most
 // once per history bucket); brightness is "now" (a CSS variable, no re-render of the flame).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { binsKey, binsOf, reading, renderSigil, type Bins, type FingerprintInput, type RenderOptions } from "./flame";
 import { useVisible } from "../glance/live";
@@ -24,8 +24,20 @@ export const sigilReading = (b: Bins) => reading(b).words.join(" · ");
 
 // ---- render queue -------------------------------------------------------------------------
 const CACHE_MAX = 160;
-const cache = new Map<string, ImageData>(); // insertion order = LRU order
-const waiting = new Map<string, ((img: ImageData | null) => void)[]>();
+// Finished sigils are kept as PNG data URLs and shown as <img>: a static image is far cheaper to
+// composite than a live canvas layer (measured: 17 canvases cost ~6 CPU s/min while rows update).
+const cache = new Map<string, string>(); // insertion order = LRU order
+const waiting = new Map<string, ((url: string | null) => void)[]>();
+let encoder: HTMLCanvasElement | null = null;
+function encode(img: ImageData): string | null {
+  encoder ??= document.createElement("canvas");
+  encoder.width = img.width;
+  encoder.height = img.height;
+  const ctx = encoder.getContext("2d");
+  if (!ctx) return null;
+  ctx.putImageData(img, 0, 0);
+  return encoder.toDataURL("image/png");
+}
 let worker: Worker | null | undefined;
 let nextId = 1;
 const inflight = new Map<number, { key: string; started: number }>();
@@ -64,11 +76,12 @@ function requeue(key: string) {
 }
 function finish(key: string, img: ImageData | null) {
   pendingJobs.delete(key);
-  if (img) {
-    cache.set(key, img);
+  const url = img ? encode(img) : null;
+  if (url) {
+    cache.set(key, url);
     while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   }
-  for (const cb of waiting.get(key) ?? []) cb(img);
+  for (const cb of waiting.get(key) ?? []) cb(url);
   waiting.delete(key);
 }
 let pumping = false;
@@ -112,7 +125,7 @@ function pump() {
   setTimeout(tick, 0);
 }
 
-function request(name: string, bins: Bins, size: number, iters: number, opt: RenderOptions, cb: (img: ImageData | null) => void) {
+function request(name: string, bins: Bins, size: number, iters: number, opt: RenderOptions, cb: (url: string | null) => void) {
   const key = `${binsKey(name, bins)}@${size}`;
   const hit = cache.get(key);
   if (hit) {
@@ -140,32 +153,28 @@ function request(name: string, bins: Bins, size: number, iters: number, opt: Ren
  * An app's sigil. `level` 0..1 is how active it is now (glow); 0 = ember. Decorative for
  * assistive technology: callers put the reading in text.
  */
+const EMPTY = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+
 export function Sigil({ name, bins, size, level = 1, detail = false }: { name: string; bins: Bins; size: number; level?: number; detail?: boolean }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const [url, setUrl] = useState<string | null>(null);
   const visible = useVisible();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   // small sigils: render at 2× and keep only the dense structure (low gamma), so they stay crisp
   const px = detail ? Math.min(480, Math.round(size * dpr)) : Math.min(128, Math.round(size * 2));
   const iters = detail ? 700_000 : Math.min(160_000, px * px * 14);
-  const opt: RenderOptions = detail ? { gamma: 2.0 } : { gamma: 1.4, exposure: 3, fit: 0.8 };
+  const opt: RenderOptions = detail ? { gamma: 2.0 } : { gamma: 1.6, exposure: 6, fit: 0.8 };
   const key = binsKey(name, bins);
-  const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!visible) return;
-    return request(name, bins, px, iters, opt, (img) => {
-      const c = canvas.current;
-      if (!c || !img) return;
-      c.width = img.width;
-      c.height = img.height;
-      c.getContext("2d")?.putImageData(img, 0, 0);
-      setReady(true);
-    });
+    return request(name, bins, px, iters, opt, (u) => u && setUrl(u));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, px, visible]);
   return (
-    <canvas
-      ref={canvas}
-      className={`sigil${ready ? " ready" : ""}${level <= 0 ? " idle" : ""}`}
+    <img
+      src={url ?? EMPTY}
+      alt=""
+      draggable={false}
+      className={`sigil${url ? " ready" : ""}${level <= 0 ? " idle" : ""}`}
       aria-hidden="true"
       style={{ width: size, height: size, ["--glow" as string]: String(Math.max(0, Math.min(1, level))) }}
     />

@@ -11,7 +11,7 @@ import albedoUrl from "../assets/earth/albedo.jpg";
 import metaUrl from "../assets/earth/meta.png";
 import ISO from "../assets/earth/countries.json";
 import { useVisible } from "../glance/live";
-import { canvasDpr, useLighterDrawing, useMotion } from "./perf";
+import { budgetWatch, canvasDpr, useLighterDrawing, useMotion } from "./perf";
 
 export const EARTH_ISO: string[] = ISO as string[];
 
@@ -73,7 +73,7 @@ void main() {
   } else L *= 2.2;
   // a fine shimmer so a lit country reads as light, not paint (texture only: it carries no location)
   vec2 gp = floor(uv * vec2(2048.0, 1024.0));
-  float grain = 0.8 + 0.4 * fract(sin(dot(gp, vec2(12.9898, 78.233))) * 43758.5453);
+  float grain = 0.94 + 0.12 * fract(sin(dot(gp, vec2(12.9898, 78.233))) * 43758.5453);
   col += vec3(1.0, 0.62, 0.26) * L * grain * mix(0.22, 0.95, nightL);
   // selected country: a gold veil
   float id = meta.r * 255.0;
@@ -344,6 +344,8 @@ export default function Earth({ intensity, selected, onSelect, onHover, onUnsupp
     if (!visible) return;
     let raf = 0, last = performance.now();
     const frameMs = focused ? 1000 / 30 : 200;
+    // a GPU that can't keep a slow spin near its frame rate gets lighter drawing (and no spin)
+    const watch = budgetWatch(frameMs * 3, 5);
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       const dt = now - last;
@@ -356,6 +358,7 @@ export default function Earth({ intensity, selected, onSelect, onHover, onUnsupp
         s.vel *= Math.pow(0.9, dt / 16);
       } else if (spin && now - s.idleSince > 30_000) {
         s.lon += ((2 * Math.PI) / 240_000) * dt; // one turn every 4 minutes
+        if (focused && dt < 2000) watch(dt);
       } else if (!spin) {
         // nothing moves: stop the loop until the next interaction
         cancelAnimationFrame(raf);
