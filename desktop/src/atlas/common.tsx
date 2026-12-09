@@ -1,3 +1,4 @@
+import { formatBytes } from "../api";
 // Shared bits for the Atlas pages.
 import { useState, type ReactNode } from "react";
 import { fetchNow } from "../api";
@@ -8,17 +9,8 @@ import { parseTarget, type Target } from "../ui/target";
 
 export const when = (unix: number) => new Date(unix * 1000).toLocaleString();
 
-export function bytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const u = ["KB", "MB", "GB", "TB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
-}
+/** Same decimal units (1 KB = 1000 B) as every other view. */
+export const bytes = (n: number): string => formatBytes(n);
 
 /** A copyable value; investigable (right-click, click) when it parses as a target. */
 export function Value({ value, label, children, investigable = true }: { value: string; label?: string; children?: ReactNode; investigable?: boolean }) {

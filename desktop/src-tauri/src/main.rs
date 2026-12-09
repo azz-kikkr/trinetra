@@ -39,6 +39,12 @@ fn history(monitor: tauri::State<'_, Monitor>) -> HistorySnapshot {
     monitor.history()
 }
 
+/// Per-app traffic fingerprints for sigils, from local history only.
+#[tauri::command(async)] // off the main thread: may lock the monitor or touch files
+fn app_fingerprints(monitor: tauri::State<'_, Monitor>, hours: Option<u64>) -> Vec<trinetra_core::backend::history::Fingerprint> {
+    monitor.fingerprints(hours.unwrap_or(4))
+}
+
 #[tauri::command(async)] // off the main thread: may lock the monitor or touch files
 fn set_history_retention(monitor: tauri::State<'_, Monitor>, hours: u64) {
     monitor.set_history_retention(hours);
@@ -296,6 +302,7 @@ fn main() {
             networks,
             history,
             set_history_retention,
+            app_fingerprints,
             local_intel,
             routing,
             measure,

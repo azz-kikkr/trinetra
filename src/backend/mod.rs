@@ -768,6 +768,13 @@ impl Monitor {
         self.lock().history.networks(history::Filter::default())
     }
 
+    /// Per-app fingerprints (sigil inputs) over the last `hours` hours of history, 1..=24.
+    #[must_use]
+    pub fn fingerprints(&self, hours: u64) -> Vec<history::Fingerprint> {
+        let count = usize::try_from(hours.clamp(1, 24) * 3600 / history::BUCKET_SECS).unwrap_or(48);
+        self.lock().history.fingerprints(unix_now(), count)
+    }
+
     #[must_use]
     pub fn history(&self) -> HistorySnapshot {
         let s = self.lock();

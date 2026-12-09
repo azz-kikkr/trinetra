@@ -4,6 +4,8 @@ import { fetchIcon, fetchNow, serviceLabel, setPaused, type NowSnapshot } from "
 import About from "./About";
 import AppDetail from "./AppDetail";
 import { AppRow, displayName, totalOf, useStableRanking } from "./apps";
+import { fetchFingerprints, sigilBins } from "./cosmos/sigils";
+import { useLivePoll } from "./glance/live";
 import mark from "./assets/mark.png";
 import { CaptureNotice } from "./Now";
 import Intel from "./Intel";
@@ -34,11 +36,17 @@ const NAV = [...SECTIONS, ABOUT];
 function AllApps({ s, icons, onOpenApp }: { s: NowSnapshot; icons: Record<string, string>; onOpenApp: (id: string) => void }) {
   const apps = useStableRanking(s.apps.filter((a) => totalOf(a) > 0), totalOf);
   const max = Math.max(1, ...apps.map(totalOf));
+  // the shape changes at most once per 5-minute bucket, so a slow poll is enough
+  const prints = useLivePoll(() => fetchFingerprints(4), [], 60_000).value;
+  const byApp = new Map((prints ?? []).map((f) => [f.app, f]));
   return (
     <>
       <header className="page-header">
         <h1 tabIndex={-1}>Apps</h1>
-        <p className="subtle">Network use since Trinetra was opened</p>
+        <p className="subtle">
+          Network use since Trinetra was opened. Each app’s sigil is drawn from its last 4 hours of traffic and glows
+          while it is active.
+        </p>
       </header>
       <CaptureNotice s={s} />
       {apps.length === 0 ? (
@@ -53,6 +61,7 @@ function AllApps({ s, icons, onOpenApp }: { s: NowSnapshot; icons: Record<string
               share={totalOf(a) / max}
               totals
               onOpen={onOpenApp}
+              sigil={prints ? sigilBins(a.id, byApp.get(a.id)) : undefined}
             />
           ))}
         </ul>
