@@ -1,9 +1,11 @@
 # Platform compatibility (v0.4.0-rc.1)
 
 > v0.4.0-rc.1 is a release candidate. The capture, attribution and browser rows below were
-> validated on v0.2.0 and are carried over until the consolidated v0.3 validation; new v0.3
-> features are listed under [Trinetra Glance](#trinetra-glance) and are **not validated** until
-> stated otherwise.
+> validated on v0.2.0 and are carried over. Later features are listed under
+> [v0.3 surfaces](#v03-surfaces), [Trinetra Glance](#trinetra-glance) and
+> [v0.4 surfaces](#v04-surfaces), and are **not validated** until stated otherwise. Open
+> issues: [KNOWN-ISSUES.md](KNOWN-ISSUES.md). Release-gate checks:
+> [VALIDATION-v0.4.md](VALIDATION-v0.4.md).
 
 **Release status:** Windows **stable** · Linux **beta** · macOS **experimental**. The browser
 companion is retired as of v0.3.0 ([below](#browser-companion-retired)).
@@ -66,6 +68,15 @@ Packets 28% (each mostly the web view), closed to the tray with the HUD 2.8%. Ca
 drops: 0 during the tests. With whole-frame capture (snapshot length 65535, needed for packet
 evidence) a 10 MB download showed frames above the MTU: Windows receive offload coalesces
 segments before capture.
+
+## v0.4 surfaces
+
+| Feature | Windows | Linux | macOS |
+|---|---|---|---|
+| Bindu, Sigils (Apps), Services field, Living Earth (Networks) | Validated on one laptop: RTX 4080, and the Radeon 780M integrated GPU | Built; launches in CI; not used on a real desktop | Built; launches in CI (Apple Silicon); not used on a real Mac |
+| No drawing or polling while minimized, hidden or in the tray | Validated | Not validated | Not validated |
+| Capture follows a change of default route, with gaps recorded | **Not validated** (no route change tested) | **Not validated** | **Not validated** |
+| IPv6 evidence parsing | Automated tests only | Automated tests only | Automated tests only |
 
 ## Bandwidth accounting (interface counters)
 

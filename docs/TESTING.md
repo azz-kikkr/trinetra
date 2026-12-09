@@ -49,7 +49,24 @@ Tell us: OS and version, CPU, and on Linux the desktop environment and Wayland o
 - [ ] *Save recent activity*, *Export*, and (if Wireshark is installed) *Open in Wireshark*.
 - [ ] *Delete capture history*, then return to *Everyday*.
 
-## 8. What to note
+## 8. Bindu, Sigils, Services, Living Earth (new in v0.4)
+- [ ] **Bindu:** the eye opens with activity. Apps, services and networks sit on three orbits,
+      and threads join them. Click a light to follow its paths. *Show as a table* gives the
+      same data.
+- [ ] **Apps:** each app has a sigil that differs from app to app and glows while the app is
+      active. The app page explains how its sigil reads.
+- [ ] **Services:** a field of stars sized by traffic, and the list below it. *Show all* lists
+      the rest.
+- [ ] **Networks → Planet:** the planet turns slowly, and traffic glows by estimated country.
+      Traffic without a country is shown as *Not placed*, never drawn somewhere. *Lighter
+      drawing* works.
+- [ ] Minimize the window. CPU drops to near the tray level (Task Manager, Activity Monitor or
+      `top`).
+
+Release-gate checks (network switching, IPv6, sleep, reboot, accounting, battery):
+[VALIDATION-v0.4.md](VALIDATION-v0.4.md).
+
+## 9. What to note
 - Anything shown as known that should be unknown, or the reverse.
 - Freezes, high CPU (Task Manager / Activity Monitor / `top`), or drops shown in the Packets
   status bar.

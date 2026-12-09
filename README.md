@@ -14,14 +14,15 @@ Built for curious users, developers and network engineers. No mandatory cloud se
 account. No advertising.
 
 > **v0.4.0-rc.1 is a release candidate for live testing.** The latest stable release is
-> [v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0). Help test the RC with the
-> [live-testing checklist](docs/TESTING.md).
+> [v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0). Features are frozen while the RC
+> is validated on real machines. Help test it with the [live-testing checklist](docs/TESTING.md).
+> Open issues: [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
 **[Download](https://github.com/azz-kikkr/trinetra/releases)**
 
 | Platform | Package | Status |
 |---|---|---|
-| Windows 10/11 x64 | Installer (`.exe`) or portable `.zip`; needs [Npcap](https://npcap.com/#download) | **Stable** (v0.2); v0.3 RC validated on one laptop |
+| Windows 10/11 x64 | Installer (`.exe`) or portable `.zip`; needs [Npcap](https://npcap.com/#download) | **Stable** (v0.2); v0.4 RC validated on one laptop |
 | Linux x64 (Ubuntu 24.04 and similar) | `.deb`, `.AppImage` | **Beta**: capture and app identification validated on a real machine; desktop session not yet tested |
 | macOS 12+ Apple Silicon and Intel | `.dmg` (`aarch64`, `x64`), not signed or notarized | **Experimental**: CI virtual machines only |
 
@@ -180,19 +181,26 @@ does not request this and shows that traffic like any other.
 - The browser companion is retired in v0.3 (see above): browser traffic is named from network
   evidence only, so more of it shows as *inferred* or *not identified*.
 - The macOS app is not signed or notarized; Linux packages are not signed.
-- **v0.3 release candidate:** Metro, River, Atlas, Packet Laboratory and Glance were validated
-  on one Windows 11 laptop only. On Linux and macOS they are built but not yet tested
-  interactively. IPv6 was not testable (no IPv6 route). Glance's tray needs a tray host on Linux
-  (stock GNOME needs the AppIndicator extension). The Intel macOS build has not been launched.
-  The Windows tray icon's live graph wasn't visually checked. One unresponsive window was seen
-  once during testing and didn't reproduce (see the RC release notes).
+- **v0.4 release candidate:** all views were validated on one Windows 11 laptop only. That
+  includes Bindu, Sigils and Living Earth, also on its integrated GPU. On Linux and macOS they
+  are built and launch in CI, but haven't been used on a real desktop. Not yet validated
+  anywhere:
+  - capture following a change of the default network interface or a full-tunnel VPN;
+  - live IPv6 traffic;
+  - sleep and reboot with v0.4;
+  - battery use.
+
+  Glance's tray needs a tray host on Linux (stock GNOME needs the AppIndicator extension). The
+  Intel macOS build has not been launched. Full list:
+  [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
 ## Documentation
 
 - [Installing](docs/INSTALL.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
   [Privacy](docs/PRIVACY.md) · [Platform and browser compatibility](docs/COMPATIBILITY.md)
 - [Bandwidth accounting](docs/ACCOUNTING.md) · [Capture modes and retention](docs/CAPTURE.md) · [Internet Atlas sources](docs/INTELLIGENCE.md) ·
-  [Live-testing checklist](docs/TESTING.md)
+  [Live-testing checklist](docs/TESTING.md) · [Native validation checklist](docs/VALIDATION-v0.4.md) ·
+  [Known issues](docs/KNOWN-ISSUES.md)
 - [Contributing](CONTRIBUTING.md) ·
   [Security policy](SECURITY.md)
 
