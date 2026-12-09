@@ -1,3 +1,4 @@
+import { useVisible } from "../glance/live";
 // Virtualised packet table: only the visible window of rows is fetched and rendered, so the
 // full ring (50 000 packets) scrolls smoothly. OWNER: Packet engineering.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -62,7 +63,7 @@ export function PacketTable({ filter, fromUs, toUs, selected, onSelect, refresh,
   const [scrollTop, setScrollTop] = useState(0);
   const [page, setPage] = useState<PacketPage | null>(null);
   const [follow, setFollow] = useState(true);
-  const [visible, setVisible] = useState(!document.hidden);
+  const visible = useVisible();
   const totalRef = useRef(0);
 
   useLayoutEffect(() => {
@@ -72,12 +73,6 @@ export function PacketTable({ filter, fromUs, toUs, selected, onSelect, refresh,
     ro.observe(el);
     setHeight(el.clientHeight);
     return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const on = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", on);
-    return () => document.removeEventListener("visibilitychange", on);
   }, []);
 
   const first = Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN);

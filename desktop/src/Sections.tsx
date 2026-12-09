@@ -1,3 +1,4 @@
+import { isShown } from "./glance/live";
 import { useEffect, useState } from "react";
 import Bandwidth from "./history/Bandwidth";
 import Planet from "./cosmos/Planet";
@@ -20,7 +21,7 @@ export function usePoll<T>(fetch: () => Promise<T>, deps: unknown[], ms = 2000):
   const [value, setValue] = useState<T>();
   useEffect(() => {
     let alive = true;
-    const poll = () => fetch().then((v) => alive && setValue(v), () => {});
+    const poll = () => (isShown() ? fetch().then((v) => alive && setValue(v), () => {}) : undefined);
     poll();
     const t = setInterval(poll, ms);
     return () => {

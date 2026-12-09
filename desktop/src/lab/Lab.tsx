@@ -1,3 +1,4 @@
+import { isShown } from "../glance/live";
 // Packet Laboratory. OWNER: Packet engineering workstream.
 import { useEffect, useMemo, useState } from "react";
 import type { TrafficFilter } from "../nav";
@@ -72,7 +73,7 @@ export default function Lab({ filter, startCapture }: { filter?: TrafficFilter; 
       setCaptureDraft((d) => (d === "" && s.captureFilter ? s.captureFilter : d));
     }, () => {});
     poll();
-    const t = setInterval(() => !document.hidden && poll(), 1000);
+    const t = setInterval(() => isShown() && poll(), 1000);
     return () => {
       alive = false;
       clearInterval(t);

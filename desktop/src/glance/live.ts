@@ -1,14 +1,36 @@
 // Live-update helpers shared by Glance, Metro and River (OWNER: UX). Polling and animation stop
 // while the page is hidden, and every poll waits for the previous answer (no pile-up).
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 
-/** Whether the document is visible (window shown, tab not hidden). */
+// The main window's shell reports minimise/restore ("window-minimized"), because WebView2 keeps
+// saying "visible" while minimised. One listener for the whole page.
+let minimized = false;
+const minimizedListeners = new Set<() => void>();
+let minimizedHooked = false;
+function hookMinimized() {
+  if (minimizedHooked) return;
+  minimizedHooked = true;
+  listen<boolean>("window-minimized", (e) => {
+    minimized = e.payload;
+    minimizedListeners.forEach((l) => l());
+  }).catch(() => {});
+}
+/** Shown: the document is visible and the window isn't minimised. Safe to call outside React. */
+export const isShown = () => document.visibilityState !== "hidden" && !minimized;
+
+/** Whether the window is shown (not hidden, not minimised, tab not hidden). */
 export function useVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  const [visible, setVisible] = useState(isShown);
   useEffect(() => {
-    const on = () => setVisible(document.visibilityState !== "hidden");
+    hookMinimized();
+    const on = () => setVisible(isShown());
     document.addEventListener("visibilitychange", on);
-    return () => document.removeEventListener("visibilitychange", on);
+    minimizedListeners.add(on);
+    return () => {
+      document.removeEventListener("visibilitychange", on);
+      minimizedListeners.delete(on);
+    };
   }, []);
   return visible;
 }

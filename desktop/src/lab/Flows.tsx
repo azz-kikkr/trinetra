@@ -1,3 +1,4 @@
+import { isShown } from "../glance/live";
 // Per-flow TCP/UDP analysis over the retained packets. Everything here is derived.
 // OWNER: Packet engineering.
 import { useEffect, useState } from "react";
@@ -31,7 +32,7 @@ export function FlowView({ id, onSelectPacket, onBack }: { id: string; onSelectP
     let alive = true;
     const load = () => lab.flow(id).then((x) => alive && setD(x), () => alive && setD(null));
     load();
-    const t = setInterval(() => !document.hidden && load(), 2000);
+    const t = setInterval(() => isShown() && load(), 2000);
     return () => {
       alive = false;
       clearInterval(t);
@@ -119,7 +120,7 @@ export function FlowList({ onOpen }: { onOpen: (id: string) => void }) {
     let alive = true;
     const load = () => lab.flows().then((f) => alive && setFlows(f), () => {});
     load();
-    const t = setInterval(() => !document.hidden && load(), 2000);
+    const t = setInterval(() => isShown() && load(), 2000);
     return () => {
       alive = false;
       clearInterval(t);

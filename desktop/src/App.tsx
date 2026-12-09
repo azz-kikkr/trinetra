@@ -5,9 +5,9 @@ import About from "./About";
 import AppDetail from "./AppDetail";
 import { AppRow, displayName, totalOf, useStableRanking } from "./apps";
 import { fetchFingerprints, sigilBins } from "./cosmos/sigils";
-import { useLivePoll } from "./glance/live";
+import { isShown, useLivePoll } from "./glance/live";
 import mark from "./assets/mark.png";
-import { CaptureNotice } from "./Now";
+import { CaptureNotice, GapNotice } from "./Now";
 import Intel from "./Intel";
 import Welcome from "./Welcome";
 import { History, Networks, ServicePage } from "./Sections";
@@ -86,7 +86,8 @@ export default function App() {
   useEffect(() => {
     let busy = false;
     const poll = async () => {
-      if (busy) return;
+      // nothing to show while hidden or minimised: the backend keeps recording regardless
+      if (busy || !isShown()) return;
       busy = true;
       try {
         setSnapshot(await fetchNow());
@@ -280,6 +281,7 @@ export default function App() {
             </button>
           </div>
         )}
+        {snapshot && <GapNotice s={snapshot} />}
       </nav>
       <main className={immersive ? "content immersive" : "content"} ref={content}>
         {immersive ? (

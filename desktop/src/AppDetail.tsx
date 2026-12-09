@@ -1,3 +1,4 @@
+import { isShown } from "./glance/live";
 import { useEffect, useState } from "react";
 import type { AppDetail as Detail, ConnectionSummary, NowSnapshot } from "./api";
 import { fetchAppDetail, formatAgo, formatBytes, placeName } from "./api";
@@ -83,7 +84,7 @@ function useAppDetail(id: string) {
         .then((d) => alive && setDetail(d))
         .catch(() => alive && setDetail(null));
     poll();
-    const timer = setInterval(poll, 1000);
+    const timer = setInterval(() => isShown() && poll(), 1000);
     return () => {
       alive = false;
       clearInterval(timer);

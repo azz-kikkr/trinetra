@@ -1,3 +1,4 @@
+import { isShown } from "../glance/live";
 // Rolling capture: limits, consent, recording status, saved segments, export, Wireshark.
 // OWNER: Packet engineering.
 import { useEffect, useState } from "react";
@@ -110,7 +111,7 @@ export function CaptureFiles({ status, onMessage }: { status: LabStatus; onMessa
     let alive = true;
     const load = () => lab.segments().then((s) => alive && setSegs(s), () => {});
     load();
-    const t = setInterval(() => !document.hidden && load(), 2000);
+    const t = setInterval(() => isShown() && load(), 2000);
     lab.tools().then((t) => alive && setTools(t), () => {});
     return () => {
       alive = false;

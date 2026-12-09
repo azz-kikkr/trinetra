@@ -217,6 +217,19 @@ pub struct NowSnapshot {
     /// Services and networks of the last hour
     pub services: Vec<history::ServiceTotal>,
     pub networks: Vec<history::NetworkTotal>,
+    /// Periods with nothing recorded since launch (newest last; `to` is None while ongoing)
+    pub capture_gaps: Vec<CaptureGap>,
+}
+
+/// A period when capture wasn't recording (the interface changed or disappeared). Interface
+/// byte counters (bandwidth accounting) keep counting through it.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureGap {
+    pub from: u64,
+    pub to: Option<u64>,
+    pub reason: String,
+    pub resumed_on: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -367,6 +380,8 @@ struct State {
     /// Toggles the engine's capture on and off (each send flips it)
     freeze_tx: Option<tokio::sync::broadcast::Sender<()>>,
     paused: Arc<AtomicBool>,
+    /// Periods when nothing was recorded (network or VPN changes, lost interface), this session
+    gaps: VecDeque<CaptureGap>,
     /// Shared with the companion listener: host/address observations from the browser
     browser: Arc<Mutex<browser::BrowserActivity>>,
 }
@@ -475,6 +490,7 @@ impl Monitor {
             activity: activity::Activity::default(),
             freeze_tx: None,
             paused: Arc::clone(&paused),
+            gaps: VecDeque::new(),
             browser: Arc::clone(&browser),
         }));
         let worker_state = state.clone();
@@ -599,6 +615,7 @@ impl Monitor {
             history_error: s.history_error.clone(),
             services: s.history.services(recent),
             networks: s.history.networks(recent),
+            capture_gaps: s.gaps.iter().cloned().collect(),
         }
     }
 
@@ -1083,6 +1100,90 @@ fn npcap_installed() -> bool {
     system32.join("Npcap").join("wpcap.dll").is_file() || system32.join("wpcap.dll").is_file()
 }
 
+/// How often the capture checks whether the default route moved to another interface.
+const ROUTE_CHECK: Duration = Duration::from_secs(4);
+/// Wait before trying again when no interface can be captured.
+const RETRY: Duration = Duration::from_secs(5);
+/// Gaps kept for the UI (newest last).
+const MAX_GAPS: usize = 64;
+
+/// Local address the OS would use for the default route (no packets are sent; no driver call).
+fn route_ip() -> Option<IpAddr> {
+    UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("192.0.2.1:9").map(|()| s))
+        .and_then(|s| s.local_addr())
+        .ok()
+        .map(|a| a.ip())
+}
+
+fn device_label(d: &MyDevice) -> String {
+    d.get_desc().unwrap_or(d.get_name()).clone()
+}
+
+/// Opens a gap (nothing recorded from now) unless one is already open.
+fn open_gap(s: &mut State, reason: String) {
+    if s.gaps.back().is_some_and(|g| g.to.is_none()) {
+        return;
+    }
+    diag::event(&format!("recording gap: {reason}"));
+    if s.gaps.len() >= MAX_GAPS {
+        s.gaps.pop_front();
+    }
+    s.gaps.push_back(CaptureGap { from: unix_now(), to: None, reason, resumed_on: None });
+}
+
+fn close_gap(s: &mut State, interface: &str) {
+    if let Some(g) = s.gaps.back_mut().filter(|g| g.to.is_none()) {
+        g.to = Some(unix_now());
+        g.resumed_on = Some(interface.to_string());
+        diag::event(&format!("recording resumed on {interface}"));
+    }
+}
+
+/// Route watcher: closing the channel ends the engine (its capture thread checks `is_closed`
+/// every 150 ms), and `run` starts one on the new interface. Returns why it closed, once it has.
+fn watch_route(
+    rx: &Receiver<BackendTrafficMessage>,
+    device_ips: Vec<IpAddr>,
+    device_name: String,
+    label: String,
+) -> Arc<Mutex<Option<String>>> {
+    let moved: Arc<Mutex<Option<String>>> = Arc::default();
+    let rx = rx.clone();
+    let out = Arc::clone(&moved);
+    let _ = thread::Builder::new().name("route_watch".to_string()).spawn(move || {
+        while !rx.is_closed() {
+            thread::sleep(ROUTE_CHECK);
+            if route_ip().is_some_and(|ip| device_ips.contains(&ip)) {
+                continue;
+            }
+            let reason = match default_device() {
+                Some(d) if *d.get_name() == device_name => continue,
+                Some(d) => format!("Network changed from {label} to {}", device_label(&d)),
+                None => format!("{label} disconnected"),
+            };
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+            rx.close();
+            return;
+        }
+    });
+    moved
+}
+
+/// Records why capture can't run now, then waits before the next attempt. Before the first
+/// successful start this is a failure the UI explains; afterwards it is a gap in the recording.
+fn retry_later(s: &mut State, started_once: bool, reason: String, failure: Option<String>) {
+    if started_once {
+        s.message = Some(format!("{reason}; retrying"));
+        open_gap(s, reason);
+    } else {
+        s.phase = MonitorState::Failed;
+        s.message = Some(failure.unwrap_or(format!("{reason}; retrying")));
+    }
+}
+
+/// Captures the interface carrying the default route, following it when the network or a VPN
+/// changes it. Every interruption is kept as a gap, so the UI can say what wasn't recorded.
 fn run(state: &Mutex<State>) {
     let lock = || diag::lock(state);
     #[cfg(windows)]
@@ -1092,70 +1193,92 @@ fn run(state: &Mutex<State>) {
         s.message = Some("Npcap is not installed".to_string());
         return;
     }
-    let Some(device) = default_device() else {
-        let mut s = lock();
-        s.phase = MonitorState::Failed;
-        s.message = Some("No network interface available for capture".to_string());
-        return;
-    };
-    lock().interface = Some(device.get_desc().unwrap_or(device.get_name()).clone());
-    // hostname evidence for service identification; without it services stay Unknown
-    let (evidence, paused) = {
-        let s = lock();
-        (s.evidence.clone(), Arc::clone(&s.paused))
-    };
-    if let Err(e) = evidence::start(device.to_pcap_device(), evidence, paused) {
-        lock().evidence_error = Some(e);
-    }
-    let source = CaptureSource::Device(device);
-    let filters = Filters::default();
-    let context = CaptureContext::new(&source, None, &filters);
-    if let Some(e) = context.error() {
-        let mut s = lock();
-        s.phase = MonitorState::Failed;
-        s.message = Some(e.to_string());
-        return;
-    }
-    let mut source = source;
-    source.set_link_type(context.link_type());
-    source.set_addresses();
-    let mmdb_readers = MmdbReaders {
-        country: Arc::new(MmdbReader::from(&String::new(), COUNTRY_MMDB)),
-        asn: Arc::new(MmdbReader::from(&String::new(), ASN_MMDB)),
-    };
-    let Engine {
-        rx,
-        freeze_tx,
-        program_lookup,
-    } = spawn_engine(
-        0,
-        &source,
-        context,
-        mmdb_readers,
-        IpBlacklist::default(),
-        filters,
-        Vec::new(),
-    );
-    {
-        let mut s = lock();
-        s.program_lookup = program_lookup;
-        s.phase = MonitorState::Running;
-        if s.paused.load(Ordering::Relaxed) {
-            let _ = freeze_tx.send(());
+    let mut started_once = false;
+    loop {
+        let Some(device) = default_device() else {
+            retry_later(&mut lock(), started_once, "No network connection".to_string(), None);
+            thread::sleep(RETRY);
+            continue;
+        };
+        let label = device_label(&device);
+        let device_name = device.get_name().clone();
+        let device_ips: Vec<IpAddr> = device.get_addresses().iter().map(|a| a.addr).collect();
+        // hostname evidence for service identification; without it services stay Unknown
+        let evidence_stop = Arc::new(AtomicBool::new(false));
+        let (evidence, paused) = {
+            let s = lock();
+            (s.evidence.clone(), Arc::clone(&s.paused))
+        };
+        let evidence_error =
+            evidence::start(device.to_pcap_device(), evidence, paused, Arc::clone(&evidence_stop)).err();
+        let source = CaptureSource::Device(device);
+        let filters = Filters::default();
+        let context = CaptureContext::new(&source, None, &filters);
+        if let Some(e) = context.error() {
+            evidence_stop.store(true, Ordering::Relaxed);
+            retry_later(&mut lock(), started_once, format!("Can't capture on {label}: {e}"), Some(e.to_string()));
+            thread::sleep(RETRY);
+            continue;
         }
-        s.freeze_tx = Some(freeze_tx);
-    }
-    while let Ok(msg) = rx.recv_blocking() {
-        let mut s = lock();
-        match msg {
-            BackendTrafficMessage::TickRun(_, msg, hosts, _) => tick(&mut s, msg, hosts),
-            BackendTrafficMessage::PendingHosts(_, hosts) => add_hosts(&mut s, hosts),
-            BackendTrafficMessage::OfflineGap(..) | BackendTrafficMessage::IpfixUndecodable(_) => {}
+        let mut source = source;
+        source.set_link_type(context.link_type());
+        source.set_addresses();
+        let mmdb_readers = MmdbReaders {
+            country: Arc::new(MmdbReader::from(&String::new(), COUNTRY_MMDB)),
+            asn: Arc::new(MmdbReader::from(&String::new(), ASN_MMDB)),
+        };
+        let Engine {
+            rx,
+            freeze_tx,
+            program_lookup,
+        } = spawn_engine(
+            0,
+            &source,
+            context,
+            mmdb_readers,
+            IpBlacklist::default(),
+            filters,
+            Vec::new(),
+        );
+        {
+            let mut s = lock();
+            s.interface = Some(label.clone());
+            s.evidence_error = evidence_error;
+            s.program_lookup = program_lookup;
+            s.phase = MonitorState::Running;
+            s.message = None;
+            if s.paused.load(Ordering::Relaxed) {
+                let _ = freeze_tx.send(());
+            }
+            s.freeze_tx = Some(freeze_tx);
+            close_gap(&mut s, &label);
+        }
+        started_once = true;
+        // Route watcher: closing the channel ends this engine (its capture thread checks
+        // `is_closed` every 150 ms), and the loop starts one on the new interface.
+        let moved = watch_route(&rx, device_ips, device_name, label.clone());
+        while let Ok(msg) = rx.recv_blocking() {
+            let mut s = lock();
+            match msg {
+                BackendTrafficMessage::TickRun(_, msg, hosts, _) => tick(&mut s, msg, hosts),
+                BackendTrafficMessage::PendingHosts(_, hosts) => add_hosts(&mut s, hosts),
+                BackendTrafficMessage::OfflineGap(..) | BackendTrafficMessage::IpfixUndecodable(_) => {}
+            }
+        }
+        rx.close();
+        evidence_stop.store(true, Ordering::Relaxed);
+        let moved = moved.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let stopped_by_itself = moved.is_none();
+        {
+            let mut s = lock();
+            s.freeze_tx = None;
+            open_gap(&mut s, moved.unwrap_or_else(|| format!("Capture on {label} stopped")));
+        }
+        // a route change restarts at once; a capture that ended by itself gets a pause first
+        if stopped_by_itself {
+            thread::sleep(RETRY);
         }
     }
-    let mut s = lock();
-    s.phase = MonitorState::Failed;
-    s.message = Some("Capture stopped".to_string());
 }
 
 /// Same order of operations as the Iced UI's tick handling.

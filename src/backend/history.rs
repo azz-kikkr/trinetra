@@ -517,10 +517,11 @@ impl History {
                 }
             }
             for ((app, net), cell) in &b.app_network {
-                if !net.asn.is_empty() && cell.total() > 0 {
-                    if let Some(e) = acc.get_mut(app.as_str()) {
-                        e.2.insert(net.asn.as_str());
-                    }
+                if !net.asn.is_empty()
+                    && cell.total() > 0
+                    && let Some(e) = acc.get_mut(app.as_str())
+                {
+                    e.2.insert(net.asn.as_str());
                 }
             }
         }
@@ -619,7 +620,7 @@ mod tests {
         assert_eq!(early.len(), 1);
         assert_eq!(early[0].down, vec![150]);
         // nothing in range: empty, and count 0 is treated as 1
-        assert!(h.fingerprints(t0 + BUCKET_SECS * 40, 0).is_empty());
+        assert_eq!(h.fingerprints(t0 + BUCKET_SECS * 40, 0).len(), 0);
     }
 
     fn net(asn: &str) -> NetworkKey {

@@ -631,7 +631,16 @@ fn sync_checks(app: &AppHandle) {
 /// tray icon exists. Without a tray, closing quits as before.
 fn watch_main(w: &WebviewWindow) {
     let app = w.app_handle().clone();
+    let win = w.clone();
+    // WebView2 keeps reporting "visible" while minimised, so tell the page, and it stops drawing
+    let minimized = std::sync::Arc::new(AtomicBool::new(false));
     w.on_window_event(move |e| {
+        if let WindowEvent::Resized(_) = e {
+            let now = win.is_minimized().unwrap_or(false);
+            if minimized.swap(now, Ordering::Relaxed) != now {
+                let _ = win.emit_to(win.label(), "window-minimized", now);
+            }
+        }
         if let WindowEvent::CloseRequested { .. } = e {
             let g = app.state::<Glance>();
             if !g.tray_available.load(Ordering::Relaxed) {

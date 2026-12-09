@@ -381,7 +381,13 @@ impl EvidenceCapture {
 ///
 /// # Errors
 /// When the interface can't be opened, filtered or has an unsupported link type.
-pub fn start(device: Device, evidence: Arc<Mutex<Evidence>>, paused: Arc<AtomicBool>) -> Result<(), String> {
+/// Runs until `stop` is set (checked at least every 500 ms on a live capture) or capture fails.
+pub fn start(
+    device: Device,
+    evidence: Arc<Mutex<Evidence>>,
+    paused: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let name = device.name.clone();
     let opened = Capture::from_device(device).and_then(|c| {
@@ -417,6 +423,9 @@ pub fn start(device: Device, evidence: Arc<Mutex<Evidence>>, paused: Arc<AtomicB
         .name("evidence_capture".to_string())
         .spawn(move || {
             loop {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 let packet = match cap.next_packet() {
                     Ok(p) => p,
                     Err(pcap::Error::TimeoutExpired) => continue,
@@ -591,7 +600,7 @@ mod evidence_live {
     fn evidence_live() {
         let device = crate::backend::default_device().unwrap();
         let ev = Arc::new(Mutex::new(Evidence::default()));
-        start(device.to_pcap_device(), ev.clone(), Arc::default()).unwrap();
+        start(device.to_pcap_device(), ev.clone(), Arc::default(), Arc::default()).unwrap();
         thread::sleep(Duration::from_secs(45));
         let mut ev = ev.lock().unwrap();
         ev.prune(Instant::now() + Duration::from_secs(61));

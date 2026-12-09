@@ -1,3 +1,4 @@
+import { isShown } from "../glance/live";
 // Offline data sets: bundled databases, the optional DB-IP City Lite download, and the IANA
 // RDAP bootstrap snapshots. Downloads happen only when the user presses a button.
 import { Fragment, useEffect, useState } from "react";
@@ -18,7 +19,7 @@ export function OfflineData({ databases }: { databases: DatabaseInfo[] }) {
   // progress while a download runs (bounded: stops when it finishes or the view closes)
   useEffect(() => {
     if (!city?.downloading) return;
-    const t = setInterval(() => cityStatus().then(setCity, () => {}), 1000);
+    const t = setInterval(() => isShown() && cityStatus().then(setCity, () => {}), 1000);
     return () => clearInterval(t);
   }, [city?.downloading]);
 
