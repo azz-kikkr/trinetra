@@ -64,7 +64,7 @@ Trinetra does not request this, and shows that traffic like any other.
 
 The app itself never runs as root or administrator. Capture runs through Npcap (Windows), two
 small group-restricted helpers (Linux) or the `access_bpf` group (macOS). See
-[Privileges](../README.md#privileges).
+[Privacy and privileges](../README.md#privacy-and-privileges) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Sharing screenshots and reports
 
