@@ -1,11 +1,14 @@
 # Installing Trinetra
 
-Downloads are on the [latest release](https://github.com/azz-kikkr/trinetra/releases/latest).
+The public beta is [v0.4.0-rc.1](https://github.com/azz-kikkr/trinetra/releases/tag/v0.4.0-rc.1).
+The stable release, marked *Latest* on GitHub, is
+[v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0); its files are named
+`Trinetra_0.2.0_…` and install the same way.
 What each platform supports and how it was validated: [`COMPATIBILITY.md`](COMPATIBILITY.md).
 
 | Platform | Download | Status |
 |---|---|---|
-| Windows 10/11 x64 | `Trinetra_0.4.0-rc.1_x64-setup.exe`, portable `Trinetra_0.4.0-rc.1_x64-portable.zip` | Stable (v0.2); RC validated on one laptop |
+| Windows 10/11 x64 | `Trinetra_0.4.0-rc.1_x64-setup.exe`, portable `Trinetra_0.4.0-rc.1_x64-portable.zip` | Beta: every view used on one Windows 11 laptop |
 | Linux x64 (Ubuntu 24.04 and similar) | `Trinetra_0.4.0-rc.1_amd64.deb`, `Trinetra_0.4.0-rc.1_amd64.AppImage` | Beta: collectors validated on a real machine; desktop session not yet tested |
 | macOS 12+ | `Trinetra_0.4.0-rc.1_aarch64.dmg` (Apple Silicon), `Trinetra_0.4.0-rc.1_x64.dmg` (Intel) | Experimental: CI virtual machines only (Intel build not launched); not signed or notarized |
 

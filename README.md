@@ -6,207 +6,218 @@
 
 <p align="center"><strong>See beyond the connection.</strong> · त्रिनेत्र</p>
 
-Trinetra is a local-first network observatory for Windows, Linux and macOS. See which applications are
-communicating, how much traffic they generate, which services they reach, and which networks
-carry or host their observed destinations.
+<p align="center">
+  <a href="https://github.com/azz-kikkr/trinetra/releases/tag/v0.4.0-rc.1"><strong>Download the public beta (v0.4.0-rc.1)</strong></a>
+  · <a href="https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0">Stable v0.2.0</a>
+  · <a href="docs/KNOWN-ISSUES.md">Known issues</a>
+  · <a href="docs/VALIDATION-v0.4.md">Help validate it</a>
+</p>
 
-Built for curious users, developers and network engineers. No mandatory cloud service. No
-account. No advertising.
+Trinetra is a local-first, personal network observatory for Windows, Linux and macOS. It shows
+which applications on your computer are talking to the network, what services they reach, and
+which networks own the addresses on the other end. It keeps a lasting record of how much data
+each interface moves. It also turns the same live data into slow, generative artwork.
 
-> **v0.4.0-rc.1 is a release candidate for live testing.** The latest stable release is
-> [v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0). Features are frozen while the RC
-> is validated on real machines. Help test it with the [live-testing checklist](docs/TESTING.md).
-> Open issues: [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+Everything is analysed on your computer. There is no account, no telemetry, no cloud service.
 
-**[Download](https://github.com/azz-kikkr/trinetra/releases)**
+![Bindu: live traffic as light around the third eye](docs/screenshots/bindu.gif)
 
-| Platform | Package | Status |
+*Bindu, recorded from the installed public beta on Windows 11. Every body and filament is a real
+connection from that minute: here a `curl` download from kernel.org and debian.org (through
+Fastly) next to everyday desktop traffic.*
+
+## Status: public beta
+
+**v0.4.0-rc.1 is a public beta.** Features are frozen while it is validated on real machines.
+**[v0.2.0](https://github.com/azz-kikkr/trinetra/releases/tag/v0.2.0) remains the stable
+release**, marked *Latest* on GitHub, until that validation is complete.
+
+| Platform | Download (v0.4.0-rc.1) | Status |
 |---|---|---|
-| Windows 10/11 x64 | Installer (`.exe`) or portable `.zip`; needs [Npcap](https://npcap.com/#download) | **Stable** (v0.2); v0.4 RC validated on one laptop |
-| Linux x64 (Ubuntu 24.04 and similar) | `.deb`, `.AppImage` | **Beta**: capture and app identification validated on a real machine; desktop session not yet tested |
-| macOS 12+ Apple Silicon and Intel | `.dmg` (`aarch64`, `x64`), not signed or notarized | **Experimental**: CI virtual machines only |
+| Windows 10/11 x64 | [Installer `.exe`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_x64-setup.exe) (12 MB) · [portable `.zip`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_x64-portable.zip) (19 MB). Needs [Npcap](https://npcap.com/#download). | Beta: every view used on one Windows 11 laptop |
+| Linux x64 (Ubuntu 24.04 and similar) | [`.deb`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_amd64.deb) (20 MB) · [`.AppImage`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_amd64.AppImage) (97 MB) | Beta: capture validated on a real machine; the v0.4 desktop is untested on a real desktop |
+| macOS 12+ | [Apple Silicon `.dmg`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_aarch64.dmg) · [Intel `.dmg`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/Trinetra_0.4.0-rc.1_x64.dmg) (18 MB each) | Experimental: CI virtual machines only; Intel build never launched |
 
-What each platform supports, and how it was validated: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+**None of the packages is code-signed.** Windows SmartScreen will warn about an unknown
+publisher, and macOS Gatekeeper will block the app until you allow it. Verify every download
+against [`SHA256SUMS.txt`](https://github.com/azz-kikkr/trinetra/releases/download/v0.4.0-rc.1/SHA256SUMS.txt):
 
-![Bindu, the observatory](docs/screenshots/bindu-live.gif)
+<details>
+<summary>SHA-256 checksums (v0.4.0-rc.1)</summary>
 
-| | |
+```
+b061b1907fe902c7c061afa75599a0549dac41a8c459c34e1e3d016904cc3748  Trinetra_0.4.0-rc.1_x64-setup.exe
+3f4455231a309e2219ae19248122da25acad7121a00284b1ab7c5c7c34fb2975  Trinetra_0.4.0-rc.1_x64-portable.zip
+9a2667adc4caff209e6c00bd39226cd5df370f94e8ea11013790aa3fd6df3b92  Trinetra_0.4.0-rc.1_amd64.deb
+ab4488b6954337b96e503cc1c0094970826d8c2f1e34bbb6fb8eaafd89148db8  Trinetra_0.4.0-rc.1_amd64.AppImage
+5070b12f4696f19831e1873a104f95688f1d3e9f34a46552a5a22a7cdc0ac34a  Trinetra_0.4.0-rc.1_aarch64.dmg
+b90caa9c28ae4d2170dd8bcf85a0a9ec255c0abc49c8a8f4dcffd315d44ae2ab  Trinetra_0.4.0-rc.1_x64.dmg
+```
+
+Windows: `Get-FileHash .\Trinetra_0.4.0-rc.1_x64-setup.exe -Algorithm SHA256` ·
+Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing` · macOS: `shasum -a 256 <file>`
+</details>
+
+## What it shows
+
+### Bindu, the observatory
+
+Your computer is the eye at the centre. Apps, the services they reached and the networks that
+carried them sit on three rings, joined by filaments drawn from real bytes. The eye opens with
+activity. A solid filament was **seen** in the connection, a broken one was **inferred**, a
+dotted one is **unknown**. Click a body to follow its paths. A table view, full screen and a
+lighter drawing mode are one key away.
+
+| Quiet minute | Busy minute |
 |---|---|
-| ![Apps with sigils](docs/screenshots/apps-sigils.png) | ![Living Earth](docs/screenshots/living-earth.gif) |
-| ![Services](docs/screenshots/services.png) | ![Network Metro](docs/screenshots/metro.png) |
+| ![Bindu, quiet](docs/screenshots/bindu-quiet.png) | ![Bindu, busy](docs/screenshots/bindu-busy.png) |
 
-## Why Trinetra instead of Task Manager
+### Network Metro and Packet River
 
-Task Manager tells you an app used the network. Trinetra tells you **what it talked to and who
-operates it**: the services and websites it reached, the autonomous systems (ASNs) behind those
-addresses, the packets themselves if you want them. It also tells you how sure it is about each
-answer.
+**Metro**, the home screen, draws apps → services → networks as a transit map. Line width is
+traffic, and moving markers are current activity. **River** gives each app a lane over time:
+download above the line, upload below, from 10 seconds to 24 hours. Hatched stretches were not
+recorded.
 
-## What it does
-
-- **Network Metro**, the home screen: a transit-map view of apps → services → destination
-  networks. Line width is traffic. Moving markers mean real current activity. Solid, dotted and
-  dashed lines mean observed, inferred and unknown. Click anything to investigate. A list view
-  is one click away. The map shows relationships, not the physical forwarding path.
-- **Bindu** (v0.4), the observatory: the third eye at the centre, your apps, services and
-  networks on three rings, joined by filaments of light drawn from the same live relationships as
-  Metro. The eye opens with traffic. Solid light is observed, broken light inferred, dotted
-  unknown. Click a body to focus its flows; fullscreen, a table view and a lighter drawing mode
-  are one key away.
-- **Sigils** (v0.4): each app's icon sits in a small fractal drawn from its own last four hours of
-  traffic: rhythm folds into symmetry, bursts into smoke, download is cool blue, upload ember.
-  The shape changes only when the behaviour does. Apps, Services and app pages use them.
-- **Living Earth** (v0.4), in Networks: a slowly turning planet with day and night, where
-  countries glow with the traffic Trinetra estimated for them (country precision, offline
-  DB-IP data). No arcs, no invented routes; traffic it couldn't place is counted beside it. Drag,
-  zoom, pick a country. Without WebGL it falls back to the flat map.
-- **Packet River**: a scrolling timeline with one lane per app, download above and upload below.
-  Windows from 10 s to 24 h, filters by app, service, network and protocol, and drag-to-select
-  an interval to see its connections.
-- **Trinetra Glance**: a live mini-graph in the tray or menu bar, a flyout on click or hotkey,
-  an optional pinned widget and an always-on-top HUD. You can check your network without opening
-  the main window. Closing the window keeps monitoring in the tray.
-- **Internet Atlas**: an offline world map and traffic by country and ASN. For any IP, prefix,
-  ASN or domain, and only when you ask: RDAP/WHOIS registration with abuse contacts, DNS, BGP
-  origin, RPKI, AS paths, routing history, AS neighbours and traceroute. See
-  [`docs/INTELLIGENCE.md`](docs/INTELLIGENCE.md).
-- **Packet Laboratory**: header investigation with payload discarded before storage, or full
-  capture to rotating, size-limited pcap files with your consent. It has a protocol tree, a hex
-  view, TCP handshake, retransmission and window analysis, display and capture filters, and
-  Wireshark/TShark integration when installed. See [`docs/CAPTURE.md`](docs/CAPTURE.md).
-- **Service attribution and explicit confidence**: services are named from evidence on your own
-  machine (TLS and QUIC server names, DNS answers, addresses and ASNs). Every name is
-  *seen*, *inferred* or *not identified*. Unknown traffic is shown as unknown, never guessed.
-- **Copy anything, investigate anything**: hover any value to copy it, right-click an address or
-  ASN for actions, and search with Ctrl+K.
-- **Bandwidth accounting** (vnStat-style): every interface's bytes from the operating system's
-  counters, recorded in the background (also at login, optionally). Daily, weekly, monthly and
-  yearly totals, an internet estimate that never adds VPN or virtual adapters on top of physical
-  ones, and honest labels for measured, recovered and unrecorded periods. Needs no capture and
-  is kept apart from the per-app history. See [`docs/ACCOUNTING.md`](docs/ACCOUNTING.md).
-- **Detailed history** of totals per app, service and network from packet capture, kept locally
-  with retention you choose.
-
-| | |
+| Network Metro | Packet River |
 |---|---|
-| ![Packet River](docs/screenshots/river.png) | ![Internet Atlas](docs/screenshots/atlas.png) |
-| ![Atlas routing](docs/screenshots/atlas-routing.png) | ![Packet Laboratory](docs/screenshots/packet-lab.png) |
+| ![Network Metro](docs/screenshots/metro.png) | ![Packet River](docs/screenshots/river.gif) |
 
-Glance widget and HUD:
+### Apps with Sigils, and Services
 
-![Glance widget](docs/screenshots/glance-widget.png) ![Glance HUD](docs/screenshots/glance-hud.png)
+Each app's icon sits inside a small fractal **sigil** drawn from its own last four hours of
+traffic. Rhythm folds into symmetry, download is cool, upload is ember. The shape changes only
+when the behaviour does. **Services** names what apps reached, from evidence on your own machine
+(DNS answers, TLS and QUIC server names, addresses, ASNs). Every service is marked *seen*,
+*inferred* or *not identified*.
 
-Screenshots are from the release candidate on Windows 11. The local address, MAC addresses and
-one personal domain were redacted.
+| Apps | Services |
+|---|---|
+| ![Apps with sigils](docs/screenshots/apps-sigils.png) | ![Services](docs/screenshots/services.png) |
+
+### Living Earth and Internet Atlas
+
+**Living Earth** is a slowly turning planet with the real day and night. Countries glow with the
+traffic estimated for them from offline DB-IP data, at country precision. It draws no arcs and
+invents no routes. **Internet Atlas** breaks traffic down by country and by network (ASN). For
+any address, prefix, ASN or domain, and only when you click, it looks up registration
+(RDAP/WHOIS), DNS, BGP origin and RPKI, routing history and traceroute.
+
+![Living Earth, sped up](docs/screenshots/living-earth.gif)
+
+*Living Earth time-lapse: one real turn (4 minutes) played in about 7 seconds.*
+
+| Living Earth | Internet Atlas |
+|---|---|
+| ![Living Earth](docs/screenshots/living-earth.png) | ![Internet Atlas](docs/screenshots/atlas.png) |
+
+### Bandwidth history, Packet Laboratory and Glance
+
+**Bandwidth** accounting, vnStat-style, reads every interface's byte counters from the operating
+system, in the background. It needs no packet capture. It keeps daily, monthly and yearly
+totals and an internet estimate that doesn't add VPN or virtual adapters on top of physical ones.
+Periods are labelled honestly as measured, recovered while Trinetra wasn't sampling, or not
+recorded. **Packet Laboratory** decodes headers with payload discarded before storage, or writes
+a full capture to size-limited pcap files with your consent each time. **Glance** keeps a live
+graph in the tray or menu bar, with a flyout, an optional widget and a HUD.
+
+| Bandwidth history | Packet Laboratory |
+|---|---|
+| ![Bandwidth history](docs/screenshots/bandwidth-history.png) | ![Packet Laboratory](docs/screenshots/packet-lab.png) |
+
+<img src="docs/screenshots/glance.png" width="316" alt="Glance flyout from the tray">
+
+*All screenshots and recordings come from the installed v0.4.0-rc.1 Windows package on one
+laptop, showing real traffic. The busy shots used a rate-limited `curl` download from public
+mirrors so the activity is generic. In Packet Laboratory the source and destination addresses
+are blurred.*
+
+## What has been validated, and what hasn't
+
+Validated on one Windows 11 laptop (Ryzen with Radeon 780M and an RTX 4080, Wi-Fi) with the
+installed release:
+
+- every view above with real traffic, including Bindu, Sigils and Living Earth on the integrated
+  GPU;
+- a 30-minute soak: Trinetra itself stays near 50 MB, and 290–410 MB including the WebView2
+  processes; no hangs;
+- the tray releases all WebView processes (about 51 MB in total), and a minimized window draws
+  and polls nothing;
+- bandwidth accounting continuity and database integrity across restarts and a VPN
+  (Tailscale) reconnect;
+- single-instance behaviour, no listening sockets, no debugging port;
+- release checksums, from a fresh download.
+
+**Not validated yet:**
+
+- capture following a change of the default network interface (Wi-Fi ↔ Ethernet, a full-tunnel
+  VPN): it is implemented but untested;
+- live IPv6 traffic;
+- sleep, wake and reboot with v0.4;
+- battery use, and older hardware;
+- Bindu, Sigils, Living Earth and the desktop session on a real Linux desktop or a real Mac;
+- the Intel macOS build.
+
+Details, workarounds and security advisories: [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+Per-platform matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). If you have a Linux desktop,
+a Mac or a different Windows machine, the
+[native validation checklist](docs/VALIDATION-v0.4.md) takes about an hour, and a
+[test report](https://github.com/azz-kikkr/trinetra/issues/new?template=test_report.yml) helps a
+lot.
 
 ## Install
 
-Full instructions, checksums and uninstalling: [`docs/INSTALL.md`](docs/INSTALL.md).
+Full steps, upgrading and uninstalling: [docs/INSTALL.md](docs/INSTALL.md).
 
-- **Windows:** install [Npcap](https://npcap.com/#download) (Trinetra can't bundle it), then run
-  `Trinetra_0.4.0-rc.1_x64-setup.exe` (or unzip the portable `…_x64-portable.zip`). It
-  installs for your account only, without administrator rights. The installer is **not code-signed**, so SmartScreen may warn about an unknown
-  publisher (*More info → Run anyway*).
-- **Linux:** `sudo apt install ./Trinetra_0.4.0-rc.1_amd64.deb`, then
-  `sudo usermod -aG trinetra-capture $USER` and sign out and back in. The AppImage runs without
-  installing, but capture needs the DEB's helpers.
-- **macOS (experimental):** `…_aarch64.dmg` for Apple Silicon, `…_x64.dmg` for Intel. Drag
-  Trinetra to Applications, run
+- **Windows:** install [Npcap](https://npcap.com/#download) first (Trinetra can't bundle it),
+  then run the installer. It installs for your account only, without administrator rights. For
+  the SmartScreen warning, choose *More info → Run anyway*.
+- **Linux:**
+  ```sh
+  sudo apt install ./Trinetra_0.4.0-rc.1_amd64.deb
+  sudo usermod -aG trinetra-capture $USER   # then sign out and back in
+  ```
+  The AppImage runs without installing, but capture needs the DEB's helpers.
+- **macOS (experimental):** drag Trinetra to Applications, then run
   `sudo sh /Applications/Trinetra.app/Contents/Resources/capture-access.sh install` once and sign
-  out and back in. The app is **not signed or notarized**: allow it once in *System Settings →
-  Privacy & Security → Open Anyway*.
+  out and back in. Allow the unsigned app once in *System Settings → Privacy & Security → Open
+  Anyway*.
 
-Verify every download against `SHA256SUMS.txt` on the release page.
+## Privacy and privileges
 
-## Privileges
+- No account, telemetry, analytics or crash reporting. History holds traffic totals, not content.
+- Internet lookups happen only when you click them, never for private addresses, and each button
+  says what it sends and where. The artwork is drawn locally from the same data and sends
+  nothing.
+- Packet payloads are stored only in a full capture that you start, with a warning each time.
+- The interface never runs as root or administrator. Capture uses Npcap on Windows, two small
+  group-restricted helpers on Linux, and the `access_bpf` group on macOS.
+- On Windows, Microsoft's WebView2 runtime contacts Microsoft servers at startup on its own
+  ([WebView2Feedback#5760](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5760)).
+  Trinetra shows that traffic like any other.
 
-Trinetra's interface never runs as root or administrator and holds no special privileges.
+Details: [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/CAPTURE.md](docs/CAPTURE.md).
 
-- **Windows:** capture runs as a normal user through Npcap. Without administrator rights, apps are
-  matched to connections through Windows' list of open connections; very short connections may
-  show as *Unidentified apps*. Started as administrator, Trinetra uses kernel network events (ETW)
-  for exact attribution.
-- **Linux:** two small helpers hold the only privileges, and only members of the
-  `trinetra-capture` group can run them: `trinetra-capture` (`CAP_NET_RAW`, packet capture) and
-  `trinetra-ebpf` (`CAP_BPF`, `CAP_PERFMON`, one read-only eBPF program reporting which process
-  opened each outgoing TCP connection). Neither takes options, and each drops its capabilities
-  once started. Other traffic is matched with the list of open sockets.
-- **macOS:** members of the `access_bpf` group may read the packet capture devices (the same
-  arrangement Wireshark uses). Apps are matched with the list of open sockets; very short
-  connections may show as unidentified. macOS offers exact attribution only to signed Network
-  Extensions, which Trinetra does not have.
+## Limitations worth knowing
 
-## Browser companion: retired
-
-The optional browser extension of v0.1–v0.2 is retired as of v0.3.0 and no longer shipped.
-Services are identified from network evidence (DNS answers, TLS and QUIC server names,
-addresses and ASNs), and anything Trinetra can't confirm is marked *inferred* or *not
-identified*. Trinetra removes its old browser registration automatically; to remove the
-extension, see [docs/INSTALL.md](docs/INSTALL.md#removing-a-previously-installed-browser-companion).
-The source stays in `browser/` and in the project history.
-
-## Privacy and local storage
-
-Details: [`docs/PRIVACY.md`](docs/PRIVACY.md).
-
-Everything is analysed on your computer. Trinetra has no account, telemetry or analytics. History
-holds only traffic totals. Packet payloads are stored only if you start a full packet capture,
-which asks for consent each time. Internet lookups happen **only when you click them**, never
-for private addresses, and each button says what it sends: RDAP and WHOIS (the registry), DNS
-(your configured resolver), routing (RIPEstat), traceroute (probes to the target) and the
-optional City Lite download (DB-IP).
-
-On Windows, the interface's Microsoft WebView2 runtime contacts Microsoft 365 servers at startup on its own
-([WebView2Feedback#5760](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5760)); Trinetra
-does not request this and shows that traffic like any other.
-
-## Known limitations
-
-- Only the network interface carrying the default route is captured; VPN, virtual adapters and
-  loopback traffic are not shown separately.
-- App identification differs by platform (see Privileges and
-  [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)).
-- **macOS is experimental**: automated validation on CI virtual machines only, no interactive
-  testing on a real Mac yet. **Linux** capture and identification were validated on a real
-  machine, but the desktop window has not been tested on a real desktop session.
-- Byte counts are traffic as seen by the host, including protocol headers.
-- Service identification is often *inferred*: encrypted DNS and Encrypted Client Hello hide names
-  from the network. Shared infrastructure (one address serving several services) is labelled as
-  shared, not split.
-- ASN data comes from the bundled DB-IP Lite database and can be out of date.
-- **Public BGP information is not the path your packets took.** Routing views show what route
-  collectors elsewhere observed; only traceroute is measured from your computer, and the networks
-  between your provider and a destination are not observed.
-- Your internet provider is not identified locally.
-- The browser companion is retired in v0.3 (see above): browser traffic is named from network
-  evidence only, so more of it shows as *inferred* or *not identified*.
-- The macOS app is not signed or notarized; Linux packages are not signed.
-- **v0.4 release candidate:** all views were validated on one Windows 11 laptop only. That
-  includes Bindu, Sigils and Living Earth, also on its integrated GPU. On Linux and macOS they
-  are built and launch in CI, but haven't been used on a real desktop. Not yet validated
-  anywhere:
-  - capture following a change of the default network interface or a full-tunnel VPN;
-  - live IPv6 traffic;
-  - sleep and reboot with v0.4;
-  - battery use.
-
-  Glance's tray needs a tray host on Linux (stock GNOME needs the AppIndicator extension). The
-  Intel macOS build has not been launched. Full list:
-  [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+- Only the interface carrying the default route is captured.
+- App identification depends on the platform. Very short connections can show as
+  *Unidentified apps* without administrator rights on Windows, and on macOS.
+- Service names are often *inferred*: encrypted DNS and Encrypted Client Hello hide names from
+  the network. Unknown traffic is shown as unknown, never guessed.
+- Country and ASN data come from the bundled DB-IP Lite database and are estimates of where an
+  address is used, not where a server or person is.
+- **Public BGP data is not the path your packets took.** Only traceroute is measured from your
+  computer.
 
 ## Documentation
 
-- [Installing](docs/INSTALL.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
-  [Privacy](docs/PRIVACY.md) · [Platform and browser compatibility](docs/COMPATIBILITY.md)
-- [Bandwidth accounting](docs/ACCOUNTING.md) · [Capture modes and retention](docs/CAPTURE.md) · [Internet Atlas sources](docs/INTELLIGENCE.md) ·
-  [Live-testing checklist](docs/TESTING.md) · [Native validation checklist](docs/VALIDATION-v0.4.md) ·
-  [Known issues](docs/KNOWN-ISSUES.md)
-- [Contributing](CONTRIBUTING.md) ·
-  [Security policy](SECURITY.md)
-
-Tried Trinetra on a Linux desktop or a Mac? A
-[test report](https://github.com/azz-kikkr/trinetra/issues/new?template=test_report.yml) helps a
-lot.
+[Install](docs/INSTALL.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) ·
+[Compatibility](docs/COMPATIBILITY.md) · [Known issues](docs/KNOWN-ISSUES.md) ·
+[Validation checklist](docs/VALIDATION-v0.4.md) · [Testing guide](docs/TESTING.md) ·
+[Troubleshooting](docs/TROUBLESHOOTING.md) · [Bandwidth accounting](docs/ACCOUNTING.md) ·
+[Capture modes](docs/CAPTURE.md) · [Atlas sources](docs/INTELLIGENCE.md) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Build from source
 
@@ -230,20 +241,24 @@ libfontconfig1-dev libasound2-dev`, then
 `cd desktop && npm install && npx tauri build` (DEB and AppImage).
 
 **macOS:** Xcode command line tools, Rust and Node.js 20+; then
-`cd desktop && npm install && npx tauri build`
-(app and DMG).
+`cd desktop && npm install && npx tauri build` (app and DMG).
 
 `cargo test -p sniffnet --lib` runs the engine and backend tests. Live checks on a real machine
 are the ignored tests `monitor_live`, `field_validation` and `packets::tests::live_header_mode`.
 
+## The name
+
+*Trinetra* (त्रिनेत्र) means "three-eyed", a name of Shiva, whose third eye sees what ordinary
+sight does not. The project borrows that idea with respect and modesty. It is a quiet way to see
+what your own computer's connections are doing, which is usually hidden from view.
+
 ## License and acknowledgments
 
-MIT — see [`LICENSE`](LICENSE). Trinetra is built on
-[Sniffnet](https://github.com/GyulyVGC/sniffnet) by Giuliano Bellini and contributors. IP to ASN
-and country data: **IP Geolocation by [DB-IP](https://db-ip.com)** (CC BY 4.0). Packet capture by
+MIT, see [`LICENSE`](LICENSE). Trinetra's capture engine is built on
+[Sniffnet](https://github.com/GyulyVGC/sniffnet) by Giuliano Bellini and contributors (MIT or
+Apache-2.0). IP to ASN and country data: **IP Geolocation by [DB-IP](https://db-ip.com)**
+(CC BY 4.0). Earth imagery: NASA Blue Marble; borders: Natural Earth. Packet capture by
 [Npcap](https://npcap.com) (installed separately). Full details in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Built by [Yuvdeep Singh](https://yuvdeep.com/).
-
-*Trinetra* (त्रिनेत्र), the third eye: seeing beyond ordinary perception.

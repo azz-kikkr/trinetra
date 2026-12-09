@@ -1,7 +1,10 @@
 # Contributing to Trinetra
 
 Thanks for your interest. The most useful contributions right now are **test reports from real
-machines**, especially Linux desktops and Macs, and **bug reports**.
+machines**, especially Linux desktops and Macs, and **bug reports**. v0.4.0-rc.1 is a public
+beta with features frozen: the [native validation checklist](docs/VALIDATION-v0.4.md) lists
+what still needs checking, and [KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) what is already known.
+New features wait until it is validated.
 
 ## Reporting a bug or a test result
 

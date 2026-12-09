@@ -1,6 +1,6 @@
-# Platform compatibility (v0.4.0-rc.1)
+# Platform compatibility (v0.4.0-rc.1, public beta)
 
-> v0.4.0-rc.1 is a release candidate. The capture, attribution and browser rows below were
+> v0.4.0-rc.1 is the public beta; v0.2.0 is the stable release. The capture, attribution and browser rows below were
 > validated on v0.2.0 and are carried over. Later features are listed under
 > [v0.3 surfaces](#v03-surfaces), [Trinetra Glance](#trinetra-glance) and
 > [v0.4 surfaces](#v04-surfaces), and are **not validated** until stated otherwise. Open
@@ -39,7 +39,7 @@ Validation sources:
 | Historical usage | Validated | Validated (real machine, CI VM): written and read back | Validated (CI VM): written and read back |
 | IPv4 and IPv6 | Validated | IPv4 validated; IPv6 not validated (no IPv6 route on either test machine) | IPv4 validated (CI VM); IPv6 not available on the runner |
 | Capture privileges | Npcap, installed by the user; the app runs as a normal user | `trinetra-capture` helper holds only `CAP_NET_RAW`; `trinetra-ebpf` only `CAP_BPF` and `CAP_PERFMON`. Both are limited to members of the `trinetra-capture` group; the app holds none | Read access to `/dev/bpf*` for the `access_bpf` group (ChmodBPF pattern), set up once with `capture-access.sh` |
-| Packages (v0.3) | NSIS installer and a **portable zip** (`trinetra.exe`, README) built by CI; portable not validated | DEB and AppImage as in v0.2, plus the tray library dependency | DMG for Apple Silicon and for Intel x86_64 (cross-compiled on the Apple Silicon runner); Intel build not launched anywhere yet |
+| Packages (portable zip, Intel DMG) | NSIS installer and a **portable zip** (`trinetra.exe`, README) built by CI; portable not validated | DEB and AppImage as in v0.2, plus the tray library dependency | DMG for Apple Silicon and for Intel x86_64 (cross-compiled on the Apple Silicon runner); Intel build not launched anywhere yet |
 | Packages | NSIS installer (per user) validated: the CI-built installer upgraded v0.1.0 in place on the founder's laptop, keeping history | DEB validated: installed on a clean CI VM, which checked the group, 0750 ownership and capabilities, and launched the installed app. AppImage built, not validated; capture needs the DEB's helpers | DMG / .app built; app launched on the CI VM; **not signed or notarized** |
 | Interface | Validated | Rendered by the installed DEB on a virtual display (CI VM); not tested on a real desktop session | Rendered on the CI VM's desktop session |
 

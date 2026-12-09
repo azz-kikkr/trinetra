@@ -32,6 +32,10 @@ no advertising, and it sends nothing about your traffic to the project or to any
   locations and times. It contains no addresses, names or traffic, and is never sent anywhere.
   It's there so you can attach it to a bug report if Trinetra ever stops responding.
 
+The generative views (Bindu, Living Earth, Sigils) are drawn on your computer from the traffic data
+Trinetra already keeps, and send nothing. The Earth imagery and country shapes are bundled with
+the app.
+
 ## What leaves your computer
 
 Only when you click for it:
