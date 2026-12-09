@@ -179,8 +179,9 @@ foreach ($state in 'open', 'closed', 'minimized') {
     if ($state -eq 'closed') { foreach ($h in (MainWindows)) { [WA]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; WaitFor { (MainWindows).Count -eq 0 } 15 | Out-Null }
     if ($state -eq 'minimized') { foreach ($h in (MainWindows)) { [W3.U]::ShowWindow($h, 6) | Out-Null } }
     Start-Process $l  # ShellExecute on the shortcut, as the shell does for a click
-    $ok = WaitFor { $w = MainWindows; $w.Count -eq 1 -and -not [W3.U]::IsIconic($w[0]) } 20
-    $okJ = $ok -and (Procs).Count -eq 1 -and (Procs)[0].Id -eq $pid0
+    # the whole condition is waited for: right after the launch the redirected process still
+    # exists for a moment (it hands over and exits), while the window may already be fine
+    $okJ = WaitFor { $w = MainWindows; $p = Procs; $w.Count -eq 1 -and -not [W3.U]::IsIconic($w[0]) -and $p.Count -eq 1 -and $p[0].Id -eq $pid0 } 20
     Check $okJ "$state window + $(Split-Path (Split-Path $l) -Leaf)\$(Split-Path $l -Leaf): one process, one restored window"
     if (-not $okJ) {
       "    original pid $pid0; now: " + ((Procs | ForEach-Object { "$($_.Id) started $($_.StartTime.ToString('HH:mm:ss.fff'))" }) -join '; ') + "; at $((Get-Date).ToString('HH:mm:ss.fff'))"
