@@ -47,6 +47,15 @@ Mount Baker (Kulshan) photograph supplied by the Trinetra project founder for us
 - **DB-IP IP to City Lite** (optional, not bundled): downloaded by the user on request into the
   app data folder; CC BY 4.0, attribution "IP Geolocation by DB-IP" shown wherever it is used.
 
+## Living Earth (v0.4)
+- **NASA Blue Marble** (`desktop/src/assets/earth/albedo.jpg`): "The Blue Marble: Land Surface,
+  Shallow Water, and Shaded Topography", 2002, NASA Earth Observatory / Goddard Space Flight Center
+  (Reto Stöckli, Robert Simmon). Public domain (NASA imagery is not subject to copyright in the
+  US). Downscaled to 2048×1024 and re-encoded as JPEG; otherwise unmodified.
+- **Country map** (`desktop/src/assets/earth/meta.png`, `countries.json`): rasterised from the same
+  Natural Earth 1:110m Admin 0 – Countries data (public domain) as the world map; one country index
+  and a land mask per pixel.
+
 ## Wireshark tools (not bundled)
 Packet Laboratory can use TShark, dumpcap and Wireshark (GPL-2.0-or-later) when the user has
 installed them separately. Trinetra only starts them as separate programs; no Wireshark code is

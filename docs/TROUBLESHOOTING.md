@@ -48,6 +48,26 @@ Expected. Trinetra shows *seen in the connection* only when the name was in the 
 Encrypted DNS and Encrypted Client Hello hide names entirely; such traffic is *not identified*
 rather than guessed.
 
+## "Not recording since…" or a gap after changing network or VPN
+Trinetra records the interface that carries your default route. When Wi-Fi, Ethernet or a VPN
+changes that route, it switches to the new interface within about 4 seconds, and the sidebar
+shows the gap (from, to, and why) for 30 minutes. Apps and services aren't recorded during a
+gap; interface totals in *History → Bandwidth* keep counting. Gaps are listed for the current
+session only.
+
+Some VPN adapters can't be captured by Npcap or libpcap. Trinetra then shows "Can't capture on …"
+and retries every 5 seconds. Traffic inside the tunnel is still counted by interface totals, and
+its outer, encrypted packets are recorded on the physical interface when the VPN routes only
+some traffic.
+
+## Bindu or the planet look plain, or the planet is a flat map
+The Living Earth needs WebGL. Without it (no GPU acceleration, remote desktop, some virtual
+machines) Networks shows the flat world map with the same figures. On a software renderer the
+planet is shown but doesn't spin on its own. *Lighter drawing* (in Bindu's tools and under the
+planet) draws fewer filaments, stops the eye's rays and halves the glow; Trinetra turns it on by
+itself when frames take too long. Reduced motion in your system settings stops the spin and
+the eye's animation.
+
 ## Routing lookup or traceroute fails
 
 Both need internet access. Routing lookups contact RIPEstat (`stat.ripe.net`); a firewall or
