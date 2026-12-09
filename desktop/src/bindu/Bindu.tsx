@@ -11,7 +11,7 @@ import { formatBytes, formatRate } from "../api";
 import { useNav } from "../nav";
 import { useLivePoll } from "../glance/live";
 import { fetchMetroGraph, type MetroEdge, type MetroGraph, type NodeKind } from "../metro/api";
-import { budgetWatch, canvasDpr, useLighterDrawing, useMotion } from "../cosmos/perf";
+import { budgetWatch, canvasDpr, paced, useLighterDrawing, useMotion } from "../cosmos/perf";
 import { Sigil, fetchFingerprints, sigilBins } from "../cosmos/sigils";
 import { hashStr, mulberry } from "../cosmos/flame";
 
@@ -437,15 +437,8 @@ export default function Bindu({ appName, icons }: { appName: (id: string) => str
       drawEye(ctx, eyeSize, open, 0, lighter, dpr, !!graph?.paused);
       return;
     }
-    let raf = 0, last = 0;
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      if (now - last < 100) return; // ≤10 fps: slow breathing needs no more
-      last = now;
-      drawEye(ctx, eyeSize, open, now / 1000, false, dpr, !!graph?.paused);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    // ≤10 fps: slow breathing needs no more
+    return paced(100, (now) => drawEye(ctx, eyeSize, open, now / 1000, false, dpr, !!graph?.paused));
   }, [eyeSize, open, motion, lighter, visible, table, graph?.paused]);
 
   // immersive fullscreen: the window, and the sidebar hidden

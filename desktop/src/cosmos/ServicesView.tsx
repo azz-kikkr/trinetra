@@ -126,7 +126,7 @@ export default function ServicesView({ appName, onOpenService }: { appName: (id:
                     aria-label={`${serviceLabel(s.name)}, ${formatBytes(total(s))}, ${EVIDENCE_WORD[e]}. Apps: ${s.apps.map(appName).join(", ")}.`}
                   >
                     <span className="svc-orb-slot" aria-hidden="true">
-                      <Orb e={e} r={6 + 10 * Math.sqrt(total(s) / max)} />
+                      <Orb e={e} r={Math.round((6 + 10 * Math.sqrt(total(s) / max)) * 2) / 2} />
                     </span>
                     <span className="svc-main" aria-hidden="true">
                       <span className="app-name">{serviceLabel(s.name)}</span>

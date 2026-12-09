@@ -11,7 +11,7 @@ import albedoUrl from "../assets/earth/albedo.jpg";
 import metaUrl from "../assets/earth/meta.png";
 import ISO from "../assets/earth/countries.json";
 import { useVisible } from "../glance/live";
-import { budgetWatch, canvasDpr, useLighterDrawing, useMotion } from "./perf";
+import { budgetWatch, canvasDpr, paced, useLighterDrawing, useMotion } from "./perf";
 
 export const EARTH_ISO: string[] = ISO as string[];
 
@@ -342,14 +342,12 @@ export default function Earth({ intensity, selected, onSelect, onHover, onUnsupp
   const spin = motion && !software && !lighter;
   useEffect(() => {
     if (!visible) return;
-    let raf = 0, last = performance.now();
+    let last = performance.now();
     const frameMs = focused ? 1000 / 30 : 200;
     // a GPU that can't keep a slow spin near its frame rate gets lighter drawing (and no spin)
     const watch = budgetWatch(frameMs * 3, 5);
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
+    return paced(frameMs, (now) => {
       const dt = now - last;
-      if (dt < frameMs - 2) return;
       last = now;
       const s = state.current;
       if (s.dragging) return;
@@ -360,14 +358,10 @@ export default function Earth({ intensity, selected, onSelect, onHover, onUnsupp
         s.lon += ((2 * Math.PI) / 240_000) * dt; // one turn every 4 minutes
         if (focused && dt < 2000) watch(dt);
       } else if (!spin) {
-        // nothing moves: stop the loop until the next interaction
-        cancelAnimationFrame(raf);
-        return;
+        return false; // nothing moves: stop until the next interaction
       } else return;
       gl.current?.draw();
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    });
   }, [visible, focused, spin]);
 
   // pointer: drag to rotate, wheel to zoom, click to select

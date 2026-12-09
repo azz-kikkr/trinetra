@@ -176,7 +176,7 @@ export function Sigil({ name, bins, size, level = 1, detail = false }: { name: s
       draggable={false}
       className={`sigil${url ? " ready" : ""}${level <= 0 ? " idle" : ""}`}
       aria-hidden="true"
-      style={{ width: size, height: size, ["--glow" as string]: String(Math.max(0, Math.min(1, level))) }}
+      style={{ width: size, height: size, ["--glow" as string]: String(Math.round(Math.max(0, Math.min(1, level)) * 20) / 20) }}
     />
   );
 }

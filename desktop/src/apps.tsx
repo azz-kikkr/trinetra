@@ -125,8 +125,9 @@ export function SplitBar({ down, up, share, idle }: { down: number; up: number; 
   const w = Math.max(1.5, share * 100);
   return (
     <span className="bar split">
-      <span className={idle ? "fill idle" : "fill"} style={{ width: `${(w * down) / t}%` }} />
-      <span className={idle ? "fill up idle" : "fill up"} style={{ width: `${(w * up) / t}%` }} />
+      {/* widths rounded to 0.5%: sub-pixel drift between polls would otherwise re-lay out every row each second */}
+      <span className={idle ? "fill idle" : "fill"} style={{ width: `${Math.round((w * down) / t * 2) / 2}%` }} />
+      <span className={idle ? "fill up idle" : "fill up"} style={{ width: `${Math.round((w * up) / t * 2) / 2}%` }} />
     </span>
   );
 }
