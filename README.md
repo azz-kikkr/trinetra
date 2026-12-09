@@ -27,7 +27,12 @@ account. No advertising.
 
 What each platform supports, and how it was validated: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
-![Network Metro](docs/screenshots/metro.png)
+![Bindu, the observatory](docs/screenshots/bindu-live.gif)
+
+| | |
+|---|---|
+| ![Apps with sigils](docs/screenshots/apps-sigils.png) | ![Living Earth](docs/screenshots/living-earth.gif) |
+| ![Services](docs/screenshots/services.png) | ![Network Metro](docs/screenshots/metro.png) |
 
 ## Why Trinetra instead of Task Manager
 

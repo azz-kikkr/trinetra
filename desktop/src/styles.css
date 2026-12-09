@@ -742,6 +742,8 @@ kbd { font-family: inherit; font-size: 10.5px; padding: 0 5px; border: 1px solid
 .bindu-node.left .bindu-label { right: calc(100% + 8px); align-items: flex-end; }
 .bindu-node.below .bindu-label { top: calc(100% + 4px); left: 50%; transform: translateX(-50%); align-items: center; }
 .bindu-node.below .bindu-name { max-width: 130px; }
+/* side labels get the room left beside the outer ring (130 px less the orb), never the panel's */
+.bindu-node.left .bindu-name, .bindu-node.right .bindu-name { max-width: 112px; }
 .bindu-name { font-size: 12.5px; font-weight: 500; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .bindu-bytes { font-size: 11px; color: var(--text-2); font-family: "Cascadia Mono", Consolas, monospace; }
 .bindu-quiet { position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%); color: var(--text-2); }
