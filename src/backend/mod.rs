@@ -122,12 +122,7 @@ pub fn spawn_engine(
 /// Device carrying the default route (no packets are sent), else libpcap's default device.
 pub fn default_device() -> Option<MyDevice> {
     let devices = pcap::Device::list().unwrap_or_default();
-    let local_ip = UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("192.0.2.1:9").map(|()| s))
-        .and_then(|s| s.local_addr())
-        .ok()
-        .map(|a| a.ip());
-    local_ip
+    route_ip()
         .and_then(|ip| {
             devices
                 .iter()
@@ -1108,12 +1103,17 @@ const RETRY: Duration = Duration::from_secs(5);
 const MAX_GAPS: usize = 64;
 
 /// Local address the OS would use for the default route (no packets are sent; no driver call).
+/// IPv4 first; an IPv6-only network uses the IPv6 default route.
 fn route_ip() -> Option<IpAddr> {
-    UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("192.0.2.1:9").map(|()| s))
-        .and_then(|s| s.local_addr())
-        .ok()
-        .map(|a| a.ip())
+    let probe = |bind: &str, to: &str| {
+        UdpSocket::bind(bind)
+            .and_then(|s| s.connect(to).map(|()| s))
+            .and_then(|s| s.local_addr())
+            .ok()
+            .map(|a| a.ip())
+    };
+    // documentation addresses (RFC 5737, RFC 3849): connect() only picks a route
+    probe("0.0.0.0:0", "192.0.2.1:9").or_else(|| probe("[::]:0", "[2001:db8::1]:9"))
 }
 
 fn device_label(d: &MyDevice) -> String {
