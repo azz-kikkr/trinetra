@@ -1,16 +1,22 @@
 # Trinetra — engineering notes for agents
 
 Trinetra is a local-first **network** observability and packet investigation app (Rust engine
-from Sniffnet + Tauri 2 + React). CPU/GPU/RAM/AI monitoring is out of scope.
+from Sniffnet + Tauri 2 + React). CPU/GPU/RAM/AI monitoring is out of scope for shipped builds; AI
+observability is developed only on `experimental/ai-observability` behind the `ai` feature (see Branches).
 v0.4.0-rc.1 is published (tag at `19fa250`) as the public beta; v0.2.0 stays Latest. Never move or delete release tags.
 
 ## Branches
 - `main`: the public beta. Changes only through a reviewed pull request.
 - `dev/v0.4`: maintenance of the beta. **Features are frozen:** real-world validation
   (`docs/VALIDATION-v0.4.md`) and confirmed-defect fixes only. Open issues: `docs/KNOWN-ISSUES.md`.
-- `experimental/ai-observability`: system-level and AI-agent observability experiments (OpenTelemetry,
-  eBPF, ETW). Experimental code, dependencies and instrumentation stay under `experiments/` and must not
-  change the shipped app. CI does not build `experimental/*` pushes. Nothing merges to `main` without review.
+- `experimental/ai-observability`: AI observability (network AI activity, OpenTelemetry, agent telemetry,
+  hardware). Research prototypes stay under `experiments/`. Engine integration is permitted inside `src/`
+  on this branch only, behind the cargo feature `ai`, which is **disabled by default**: a build without
+  the feature must behave exactly like the shipped app (changes outside `#[cfg(feature = "ai")]` limited to
+  visibility or naming). Optional extras (eBPF, browser extensions) stay optional; no mandatory
+  privileged collector, vendor SDK or cloud dependency; cloud answer detection stays off by default;
+  unknown is never reported as zero. Commits and pushes to this branch are permitted; merging into
+  `main` or publishing a release needs the owner's explicit approval. CI does not build `experimental/*` pushes.
 
 ## Layout
 - `src/backend/` — the one authoritative backend (`Monitor`). Child modules may add
@@ -80,5 +86,5 @@ Log each task (id, tokens, seconds, accepted/reworked) in your final report.
 
 ## Commits
 `git -c user.name=azz-kikkr -c user.email=azz-kikkr@users.noreply.github.com commit`, message
-ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Never push; the lead
-integrates. Never put personal data, private addresses or machine names in the repo.
+ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Never push, except to
+`experimental/ai-observability` (see Branches); otherwise the lead integrates. Never put personal data, private addresses or machine names in the repo.
