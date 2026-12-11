@@ -1,0 +1,8 @@
+{
+  "id": "agentobs-functions",
+  "model": "qwen-local:latest",
+  "instruction": "List every top-level function and every class defined in the file below (lines starting with 'def ' or 'class ' at column 0). Output ONLY a JSON array, no prose, no code fence. Each element: {\"name\": \"...\", \"kind\": \"function\" or \"class\", \"purpose\": \"one short sentence\"}.",
+  "files": [{"path": "agentobs.py"}],
+  "max_output_tokens": 1500,
+  "timeout_s": 240
+}

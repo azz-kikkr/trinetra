@@ -1,0 +1,574 @@
+"""Trinetra agent observability: proof of concept (stdlib only).
+
+  agentobs.py run --task NAME [--project P] [--verify CMD] [--ollama-proxy] -- AGENT_CMD...
+  agentobs.py accept TASK_ID yes|no [--note TEXT]
+  agentobs.py report [TASK_ID]
+  agentobs.py serve [--ollama-proxy]          # receiver only, until Ctrl+C
+
+* Ingests standard OTLP/HTTP JSON (logs, traces, metrics) on 127.0.0.1:4318 from tools that already
+  emit OpenTelemetry (Claude Code, Codex). Protobuf requests are refused with 415, so configure
+  exporters for http/json.
+* An optional Ollama proxy (127.0.0.1:11435 -> 11434) emits OpenTelemetry GenAI spans from the
+  metrics Ollama returns (model, token counts, durations). It never stores prompts or outputs.
+* While a task runs, the agent's process tree is sampled once a second: CPU, working set and TCP
+  endpoints (observed). Model calls and connections are related by process and time (inferred).
+* Local only, opt-in per command, bounded: request bodies <= 4 MiB, <= 200k stored records,
+  <= 3600 samples per task. Prompt/content/argument values are redacted unless --capture-content.
+"""
+import argparse, gzip, hashlib, http.client, http.server, json, os, re, sqlite3, subprocess, sys
+import threading, time, uuid
+from contextlib import closing
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+DB = Path(os.environ.get("AGENTOBS_DB", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "trinetra-agentobs" / "agentobs.sqlite"))
+OTLP_PORT, PROXY_PORT, OLLAMA = 4318, 11435, ("127.0.0.1", 11434)
+MAX_BODY, MAX_RECORDS, MAX_SAMPLES = 4 << 20, 200_000, 3600
+
+# ---------------------------------------------------------------- storage
+SCHEMA = """
+create table if not exists record(id integer primary key, kind text, ts_ns integer, end_ns integer,
+  service text, name text, trace_id text, span_id text, parent_id text, session_id text, task_id text,
+  attrs text, status text);
+create index if not exists record_task on record(task_id, ts_ns);
+create table if not exists task(id text primary key, name text, project text, agent text, argv0 text,
+  nargs integer, start_ns integer, end_ns integer, exit_code integer, verify_cmd text, verify_exit integer,
+  verify_ms integer, accepted integer, accept_note text, overhead text, git_diff text);
+create table if not exists span_rollup(task_id text, service text, name text, minute integer, n integer, total_ns integer,
+  primary key(task_id, service, name, minute));
+create table if not exists sample(task_id text, ts_ns integer, nprocs integer, cpu_s real, rss integer);
+create table if not exists conn(task_id text, pid integer, exe text, remote text, state text,
+  first_ns integer, last_ns integer, seen integer, primary key(task_id, pid, remote));
+"""
+_lock = threading.Lock()
+
+def db():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(DB, timeout=10, check_same_thread=False)
+    c.executescript(SCHEMA)
+    return c
+
+# ---------------------------------------------------------------- OTLP JSON decoding + redaction
+REDACT = re.compile(r"(prompt|content|message|output|result|tool_parameters|tool_input|input\.value|output\.value|arguments|command|body|text|query|stdin|stdout|stderr|diff|file_path|cwd)", re.I)
+KEEP = re.compile(r"(_length|_count|\.id$|_id$|tokens|\.name$|_name$|role)", re.I)
+IDENTITY = re.compile(r"(user\.email|user\.account_uuid|user\.id|organization\.id|account|email|host\.name|terminal\.type)", re.I)
+
+def value(v):
+    if not isinstance(v, dict):
+        return v
+    for k in ("stringValue", "boolValue", "doubleValue"):
+        if k in v:
+            return v[k]
+    if "intValue" in v:
+        return int(v["intValue"])
+    if "arrayValue" in v:
+        return [value(x) for x in v["arrayValue"].get("values", [])]
+    if "kvlistValue" in v:
+        return attrs(v["kvlistValue"].get("values", []))
+    return None
+
+def attrs(lst):
+    return {a["key"]: value(a.get("value", {})) for a in lst or []}
+
+def scrub(d, capture):
+    out = {}
+    for k, v in d.items():
+        if IDENTITY.search(k):
+            out[k] = "h:" + hashlib.sha256(str(v).encode()).hexdigest()[:10]  # linkable, not readable
+        elif not capture and REDACT.search(k) and not KEEP.search(k) and isinstance(v, (str, dict, list)):
+            out[k] = f"[redacted {len(json.dumps(v))} chars]"
+        elif isinstance(v, str) and len(v) > 300:
+            out[k] = v[:300] + "…"
+        else:
+            out[k] = v
+    return out
+
+class Ingest:
+    def __init__(self, capture=False):
+        self.capture, self.c = capture, db()
+        self.stats = {"requests": 0, "records": 0, "bytes": 0, "rejected": 0, "handle_s": 0.0, "by_kind": {}}
+        self.inserts, self.rollup = 0, {}
+
+    def store(self, rows):
+        with _lock:
+            self.c.executemany("insert into record(kind,ts_ns,end_ns,service,name,trace_id,span_id,parent_id,session_id,task_id,attrs,status) values (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            self.inserts += len(rows)
+            if self.inserts > 1000:
+                self.inserts = 0
+                self.c.execute("delete from record where id <= (select max(id) from record) - ?", (MAX_RECORDS,))
+            self.c.commit()
+        self.stats["records"] += len(rows)
+
+    def handle(self, kind, payload):
+        rows = []
+        for r in payload.get(f"resource{kind.capitalize()}", []):
+            res = scrub(attrs(r.get("resource", {}).get("attributes")), self.capture)
+            svc, task = res.get("service.name", "?"), res.get("trinetra.task.id")
+            if not task:
+                m = next((re.search(r"trinetra-task-([0-9a-f]{12})", str(v)) for v in res.values() if "trinetra-task-" in str(v)), None)
+                task = m.group(1) if m else None
+            for s in r.get(f"scope{kind.capitalize()}", []):
+                if kind == "spans":
+                    for sp in s.get("spans", []):
+                        st = sp.get("status", {})
+                        dur = int(sp.get("endTimeUnixNano", 0)) - int(sp.get("startTimeUnixNano", 0))
+                        if dur < 2_000_000 and st.get("code") != 2:
+                            key = (task, svc, sp.get("name"), int(sp.get("startTimeUnixNano", 0)) // 60_000_000_000)
+                            n, tot = self.rollup.get(key, (0, 0)); self.rollup[key] = (n + 1, tot + dur)
+                            continue
+                        a = scrub(attrs(sp.get("attributes")), self.capture)
+                        rows.append(("span", int(sp.get("startTimeUnixNano", 0)), int(sp.get("endTimeUnixNano", 0)), svc, sp.get("name"),
+                                     sp.get("traceId"), sp.get("spanId"), sp.get("parentSpanId") or None, a.get("session.id"),
+                                     task or a.get("trinetra.task.id"), json.dumps(a), json.dumps(st) if st else None))
+                elif kind == "logs":
+                    for lr in s.get("logRecords", []):
+                        a = scrub(attrs(lr.get("attributes")), self.capture)
+                        body = value(lr.get("body", {})) or ""
+                        name = a.get("event.name") or (body if re.fullmatch(r"[\w.\-:]{1,80}", str(body)) else None)
+                        if not name and body:
+                            a["body"] = f"[redacted body {len(str(body))} chars]"
+                        ts = int(lr.get("timeUnixNano") or 0) or int(lr.get("observedTimeUnixNano") or 0)
+                        if not ts and a.get("event.timestamp"):
+                            from datetime import datetime
+                            ts = int(datetime.fromisoformat(str(a["event.timestamp"]).replace("Z", "+00:00")).timestamp() * 1e9)
+                        rows.append(("event", ts, None, svc, name, lr.get("traceId") or None, lr.get("spanId") or None, None,
+                                     a.get("session.id") or a.get("conversation.id"), task, json.dumps(a), None))
+                else:
+                    for m in s.get("metrics", []):
+                        for typ in ("sum", "gauge", "histogram"):
+                            for dp in (m.get(typ) or {}).get("dataPoints", []):
+                                a = scrub(attrs(dp.get("attributes")), self.capture)
+                                v = dp.get("asDouble", dp.get("asInt", dp.get("sum")))
+                                a["_value"], a["_unit"], a["_type"] = float(v) if v is not None else None, m.get("unit"), typ
+                                rows.append(("metric", int(dp.get("timeUnixNano", 0)), int(dp.get("startTimeUnixNano", 0)) or None, svc, m.get("name"),
+                                             None, None, None, a.get("session.id"), task, json.dumps(a), None))
+        if self.rollup:
+            with _lock:
+                self.c.executemany("insert into span_rollup values (?,?,?,?,?,?) on conflict(task_id,service,name,minute) do update set n=n+excluded.n, total_ns=total_ns+excluded.total_ns",
+                                   [(t or "", sv, nm, mi, n, tot) for (t, sv, nm, mi), (n, tot) in self.rollup.items()])
+                self.c.commit()
+            self.stats["rolled_up"] = self.stats.get("rolled_up", 0) + sum(n for n, _ in self.rollup.values()); self.rollup = {}
+        k = self.stats["by_kind"]; k[kind] = k.get(kind, 0) + len(rows)
+        if rows:
+            self.store(rows)
+
+def make_handler(ing):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            t0 = time.perf_counter()
+            kind = {"/v1/traces": "spans", "/v1/logs": "logs", "/v1/metrics": "metrics"}.get(self.path)
+            n = int(self.headers.get("Content-Length") or 0)
+            ctype = self.headers.get("Content-Type", "")
+            if not kind or n > MAX_BODY or "json" not in ctype:
+                self.rfile.read(min(n, MAX_BODY))
+                ing.stats["rejected"] += 1
+                self.send_response(415 if kind and "json" not in ctype else 400); self.end_headers(); return
+            raw = self.rfile.read(n)
+            if self.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)[:MAX_BODY * 4]
+            try:
+                ing.handle(kind, json.loads(raw))
+                code = 200
+            except Exception as e:  # malformed payload: count, never crash the receiver
+                ing.stats["rejected"] += 1; ing.stats["last_error"] = repr(e)[:200]; code = 400
+            ing.stats["requests"] += 1; ing.stats["bytes"] += n
+            self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(b"{}")
+            ing.stats["handle_s"] += time.perf_counter() - t0
+    return H
+
+def start_receiver(ing):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", OTLP_PORT), make_handler(ing))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+# ---------------------------------------------------------------- Ollama proxy -> GenAI spans
+def start_ollama_proxy(ing):
+    class P(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _relay(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(n, MAX_BODY))
+            t0 = time.time_ns()
+            up = http.client.HTTPConnection(*OLLAMA, timeout=600)
+            hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "traceparent", "x-trinetra-task")}
+            up.request(self.command, self.path, body=body or None, headers=hdrs)
+            r = up.getresponse()
+            self.send_response(r.status)
+            for k, v in r.getheaders():
+                if k.lower() not in ("transfer-encoding", "content-length", "connection"):
+                    self.send_header(k, v)
+            self.send_header("Connection", "close"); self.end_headers()
+            tail = b""
+            while True:
+                chunk = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk); self.wfile.flush()
+                tail = (tail + chunk)[-65536:]
+            up.close()
+            if self.command == "POST" and any(p in self.path for p in ("/api/chat", "/api/generate", "/v1/chat/completions")):
+                self._span(t0, time.time_ns(), r.status, tail, body)
+
+        def _span(self, t0, t1, status, tail, req):
+            final = {}
+            for line in reversed(tail.splitlines()):
+                line = line.strip().removeprefix(b"data: ")
+                try:
+                    final = json.loads(line); break
+                except Exception:
+                    continue
+            try:
+                model = json.loads(req).get("model")
+            except Exception:
+                model = None
+            u = final.get("usage") or {}
+            a = {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "ollama", "gen_ai.system": "ollama",
+                 "gen_ai.request.model": model, "gen_ai.response.model": final.get("model", model),
+                 "gen_ai.usage.input_tokens": final.get("prompt_eval_count", u.get("prompt_tokens")),
+                 "gen_ai.usage.output_tokens": final.get("eval_count", u.get("completion_tokens")),
+                 "gen_ai.response.finish_reasons": [final.get("done_reason") or (final.get("choices") or [{}])[0].get("finish_reason")],
+                 "ollama.load_ms": (final.get("load_duration") or 0) / 1e6, "ollama.prompt_eval_ms": (final.get("prompt_eval_duration") or 0) / 1e6,
+                 "ollama.eval_ms": (final.get("eval_duration") or 0) / 1e6, "http.response.status_code": status, "cost.usd": 0.0}
+            tp = (self.headers.get("traceparent") or "").split("-")
+            trace, parent = (tp[1], tp[2]) if len(tp) == 4 else (uuid.uuid4().hex, None)
+            ing.store([("span", t0, t1, "ollama-proxy", f"chat {model}", trace, uuid.uuid4().hex[:16], parent, None,
+                        self.headers.get("x-trinetra-task"), json.dumps(a), json.dumps({"code": 2 if status >= 400 else 1}))])
+
+        do_GET = do_POST = do_DELETE = _relay
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", PROXY_PORT), P)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+# ---------------------------------------------------------------- process / network sampler
+class Sampler(threading.Thread):
+    def __init__(self, task_id, root_pid, watch_names=()):
+        super().__init__(daemon=True)
+        import winproc
+        self.w, self.task, self.root, self.names = winproc, task_id, root_pid, {n.lower() for n in watch_names}
+        self.stop_ev, self.c, self.tick_s, self.ticks = threading.Event(), db(), 0.0, 0
+        self.peak, self.cpu_first, self.cpu_last = {"procs": 0, "rss": 0, "exes": set()}, {}, {}
+
+    def run(self):
+        while not self.stop_ev.wait(1.0) and self.ticks < MAX_SAMPLES:
+            t0 = time.perf_counter(); now = time.time_ns()
+            procs = self.w.processes()
+            desc = self.w.descendants([self.root], procs)
+            tree = desc | {p for p, (_, n) in procs.items() if n.lower() in self.names}
+            cpu = rss = 0
+            for p in tree:
+                u = self.w.usage(p)
+                if u:
+                    self.cpu_first.setdefault(p, 0.0 if p in desc else u[0]); self.cpu_last[p] = u[0]; rss += u[1]
+                    self.peak["exes"].add(procs[p][1])
+            cpu = sum(self.cpu_last[p] - self.cpu_first[p] for p in self.cpu_last)
+            self.peak["procs"] = max(self.peak["procs"], len(tree)); self.peak["rss"] = max(self.peak["rss"], rss)
+            rows = [(self.task, pid, procs.get(pid, (0, "?"))[1], remote, st, now, now) for pid, st, _, remote in self.w.tcp_connections()
+                    if pid in tree and not remote.startswith(("0.0.0.0", "[::]", "127.", "[::1]"))]
+            with _lock:
+                self.c.execute("insert into sample values (?,?,?,?,?)", (self.task, now, len(tree), cpu, rss))
+                self.c.executemany("insert into conn values (?,?,?,?,?,?,?,1) on conflict(task_id,pid,remote) do update set last_ns=excluded.last_ns, seen=seen+1, state=excluded.state", rows)
+                self.c.commit()
+            self.tick_s += time.perf_counter() - t0; self.ticks += 1
+
+# ---------------------------------------------------------------- commands
+def agent_env(task_id, project, agent, claude_auth="inherit"):
+    # a separate agent process: drop the parent Claude Code session's own variables (socket, session id)
+    e = {k: v for k, v in os.environ.items() if not (k == "CLAUDECODE" or k.startswith(("CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_EFFORT")))}
+    if claude_auth == "login":
+        e.pop("ANTHROPIC_API_KEY", None)  # use the claude.ai login instead of an API key
+    e.update({"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
+              "OTEL_METRICS_EXPORTER": "otlp", "OTEL_LOGS_EXPORTER": "otlp", "OTEL_TRACES_EXPORTER": "otlp",
+              "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json", "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{OTLP_PORT}",
+              "OTEL_METRIC_EXPORT_INTERVAL": "2000", "OTEL_LOGS_EXPORT_INTERVAL": "1000", "OTEL_TRACES_EXPORT_INTERVAL": "1000",
+              "OTEL_RESOURCE_ATTRIBUTES": f"trinetra.task.id={task_id},trinetra.project={project},trinetra.agent={agent}"})
+    for k in ("OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS"):
+        e.pop(k, None)  # content capture stays off unless the user sets it explicitly for a run
+    return e
+
+def codex_otel_args(task_id):
+    ep = f"http://127.0.0.1:{OTLP_PORT}"
+    return ["-c", f'otel.exporter={{otlp-http={{endpoint="{ep}/v1/logs",protocol="json"}}}}',
+            "-c", f'otel.trace_exporter={{otlp-http={{endpoint="{ep}/v1/traces",protocol="json"}}}}',
+            "-c", "otel.log_user_prompt=false", "-c", f'otel.environment="trinetra-task-{task_id}"']
+
+def cmd_run(a):
+    task_id = uuid.uuid4().hex[:12]
+    ing = Ingest(a.capture_content)
+    srv = start_receiver(ing)
+    prx = start_ollama_proxy(ing) if a.ollama_proxy else None
+    argv = list(a.cmd)
+    agent = Path(argv[0]).stem.lower()
+    if agent == "codex" and len(argv) > 1 and argv[1] == "exec":
+        argv[2:2] = codex_otel_args(task_id)
+    env = agent_env(task_id, a.project, agent, a.claude_auth)
+    env["TRINETRA_TASK_ID"] = task_id
+    trace_id, root_span = uuid.uuid4().hex, uuid.uuid4().hex[:16]
+    env["TRACEPARENT"] = f"00-{trace_id}-{root_span}-01"  # W3C trace context for tools that honour it
+    if a.ollama_proxy:
+        env["OLLAMA_CHAT_URL"] = f"http://127.0.0.1:{PROXY_PORT}/api/chat"
+    c = db()
+    c.execute("insert into task(id,name,project,agent,argv0,nargs,start_ns,verify_cmd) values (?,?,?,?,?,?,?,?)",
+              (task_id, a.task, a.project, agent, Path(argv[0]).name, len(argv) - 1, time.time_ns(), a.verify)); c.commit()
+    print(f"[agentobs] task {task_id}: {a.task} ({agent}); OTLP on :{OTLP_PORT}" + (f", Ollama proxy on :{PROXY_PORT}" if prx else ""), flush=True)
+    s0 = __import__("winproc").self_usage()
+    p = subprocess.Popen(argv, env=env, cwd=a.cwd, stdin=subprocess.DEVNULL, shell=False)
+    smp = Sampler(task_id, p.pid, ("ollama.exe", "ollama app.exe") if a.ollama_proxy or agent == "ollama" else ())
+    smp.start()
+    try:
+        code = p.wait(timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        p.kill(); code = -9
+    time.sleep(a.flush)  # let exporters' last batches arrive
+    smp.stop_ev.set(); smp.join(5)
+    end = time.time_ns()
+    vexit = vms = None
+    if a.verify:
+        t0 = time.perf_counter()
+        try:
+            vexit = subprocess.run(a.verify, shell=True, cwd=a.cwd, timeout=300, capture_output=True).returncode
+        except subprocess.TimeoutExpired:
+            vexit = -9
+        vms = int((time.perf_counter() - t0) * 1000)
+    diff = None
+    if a.cwd and (Path(a.cwd) / ".git").exists():
+        diff = subprocess.run(["git", "diff", "--shortstat"], cwd=a.cwd, capture_output=True, text=True, timeout=30).stdout.strip()
+    s1 = __import__("winproc").self_usage()
+    ov = {"collector_cpu_s": round(s1[0] - s0[0], 3), "collector_rss_mb": round(s1[1] / 2**20, 1),
+          "otlp_requests": ing.stats["requests"], "otlp_records": ing.stats["records"], "otlp_bytes": ing.stats["bytes"],
+          "otlp_rejected": ing.stats["rejected"], "otlp_handle_ms_mean": round(1000 * ing.stats["handle_s"] / max(1, ing.stats["requests"]), 2),
+          "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1),
+          "peak_procs": smp.peak["procs"], "peak_rss_mb": round(smp.peak["rss"] / 2**20, 1), "exes": sorted(smp.peak["exes"])}
+    if "last_error" in ing.stats:
+        ov["last_error"] = ing.stats["last_error"]
+    ing.store([("span", c.execute("select start_ns from task where id=?", (task_id,)).fetchone()[0], end, "trinetra-agentobs", "trinetra.task",
+                trace_id, root_span, None, None, task_id, json.dumps({"agent": agent, "exit_code": code, "verify.exit_code": vexit}),
+                json.dumps({"code": 1 if code == 0 and vexit in (0, None) else 2}))])
+    c.execute("update task set end_ns=?, exit_code=?, verify_exit=?, verify_ms=?, overhead=?, git_diff=? where id=?",
+              (end, code, vexit, vms, json.dumps(ov), diff, task_id)); c.commit()
+    srv.shutdown()
+    if prx:
+        prx.shutdown()
+    report(task_id)
+
+def cmd_serve(a):
+    ing = Ingest(a.capture_content); start_receiver(ing)
+    if a.ollama_proxy:
+        start_ollama_proxy(ing)
+    print(f"[agentobs] OTLP/HTTP JSON on 127.0.0.1:{OTLP_PORT}; db {DB}", flush=True)
+    try:
+        while True:
+            time.sleep(10); print(json.dumps(ing.stats), flush=True)
+    except KeyboardInterrupt:
+        pass
+
+def cmd_accept(a):
+    c = db()
+    n = c.execute("update task set accepted=?, accept_note=? where id=?", (1 if a.verdict == "yes" else 0, a.note, a.task_id)).rowcount
+    c.commit(); print("recorded" if n else "no such task")
+
+# ---------------------------------------------------------------- report
+def ms(ns):
+    return f"{ns / 1e6:,.0f} ms" if ns is not None else "?"
+
+def dns_cache():
+    """IP -> names from the OS resolver cache (observed on this machine; nothing is sent)."""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "Get-DnsClientCache | ? { $_.Type -in 1,28 } | % { $_.Data + ' ' + $_.Entry }"],
+                             capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return {}
+    m = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            m.setdefault(parts[0], set()).add(parts[1])
+    return m
+
+def report(task_id=None):
+    c = db(); c.row_factory = sqlite3.Row
+    t = c.execute("select * from task where id=?" if task_id else "select * from task order by start_ns desc limit 1",
+                  (task_id,) if task_id else ()).fetchone()
+    if not t:
+        print("no tasks"); return
+    T0 = t["start_ns"]
+    rec = c.execute("select * from record where task_id=? order by ts_ns", (t["id"],)).fetchall()
+    # Codex doesn't carry resource attributes from our env: claim its records by time window + service (inferred)
+    extra = c.execute("select * from record where task_id is null and ts_ns between ? and ? and service like 'codex%' order by ts_ns",
+                      (T0, (t["end_ns"] or time.time_ns()))).fetchall()
+    rel = lambda ns: f"+{(ns - T0) / 1e9:6.2f}s"
+    print("\n" + "=" * 96)
+    print(f"TASK {t['id']}  \"{t['name']}\"  project={t['project']}  agent={t['agent']}")
+    print(f"  command: {t['argv0']} + {t['nargs']} args (arguments not stored)   exit={t['exit_code']}   wall={ms((t['end_ns'] or T0) - T0)}")
+    allrec = list(rec) + list(extra)
+    sessions = sorted({r["session_id"] for r in allrec if r["session_id"]})
+    print(f"  sessions: {', '.join(sessions) or '—'}   telemetry records: {len(rec)} tagged with the task id (observed)"
+          + (f", {len(extra)} codex records matched by time window (inferred)" if extra else ""))
+    A = lambda r: json.loads(r["attrs"] or "{}")
+    cost, tokens, calls = 0.0, {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}, []
+    parent = {r["span_id"]: r["parent_id"] for r in allrec if r["kind"] == "span" and r["span_id"]}
+    def depth(sid, d=0):
+        while sid and sid in parent and d < 8:
+            sid, d = parent[sid], d + 1
+        return d
+    print("\n  TIMELINE (observed telemetry; spans indented by parent span id, events marked with their prompt id)")
+    shown = undated = minor = repeat = 0
+    last_key = None
+    for r in sorted(allrec, key=lambda r: r["ts_ns"]):
+        a, n = A(r), r["name"] or "?"
+        if r["kind"] == "metric":
+            continue
+        line = None
+        if not r["ts_ns"]:
+            undated += 1; continue
+        if n == "codex.api_request":
+            line = f"HTTP   {a.get('endpoint', '?')} -> {a.get('http.response.status_code')}  attempt={a.get('attempt')}  {float(a.get('duration_ms') or 0):,.0f} ms"
+        elif n == "claude_code.api_request" or n.startswith("chat ") or n == "codex.sse_event" and a.get("event.kind") == "response.completed":
+            inp = a.get("input_tokens", a.get("gen_ai.usage.input_tokens", a.get("input_token_count"))) or 0
+            out = a.get("output_tokens", a.get("gen_ai.usage.output_tokens", a.get("output_token_count"))) or 0
+            cr = a.get("cache_read_tokens", a.get("cached_token_count")) or 0
+            cw = a.get("cache_creation_tokens") or 0
+            usd = a.get("cost_usd", a.get("cost.usd"))
+            tokens["in"] += int(inp); tokens["out"] += int(out); tokens["cache_read"] += int(cr); tokens["cache_write"] += int(cw)
+            if usd is not None:
+                cost += float(usd)
+            calls.append((r["ts_ns"] - int(float(a.get("duration_ms", 0)) * 1e6), r["ts_ns"]) if not r["end_ns"] else (r["ts_ns"], r["end_ns"]))
+            calls[-1] = (*calls[-1], r["service"])
+            dur = a.get("duration_ms") or ((r["end_ns"] - r["ts_ns"]) / 1e6 if r["end_ns"] else None)
+            line = (f"MODEL  {a.get('model', a.get('gen_ai.response.model', a.get('gen_ai.request.model', '?')))}  in={inp} out={out} cache_r={cr} cache_w={cw}  "
+                    f"{'$%.5f' % float(usd) if usd is not None else 'cost n/a'}  {float(dur or 0):,.0f} ms")
+        elif "tool_result" in n or n == "codex.tool_result":
+            ok = a.get("success", a.get("tool.success"))
+            line = f"TOOL   {a.get('tool_name', a.get('tool.name', '?'))}  {'ok' if str(ok).lower() == 'true' else 'FAILED'}  {float(a.get('duration_ms', 0)):,.0f} ms" + (f"  error: {a.get('error')}" if a.get("error") else "")
+        elif "api_error" in n:
+            line = f"ERROR  model call failed  status={a.get('status_code')} attempt={a.get('attempt')}  {a.get('error', '')}"
+        elif "tool_decision" in n:
+            line = f"DECIDE {a.get('tool_name', a.get('tool.name', '?'))} -> {a.get('decision')} ({a.get('source', '')})"
+        elif "user_prompt" in n:
+            line = f"PROMPT length={a.get('prompt_length', '?')} (text not captured)"
+        elif r["kind"] == "span":
+            if r["end_ns"] and r["end_ns"] - r["ts_ns"] < 50_000_000 and '"code": 2' not in (r["status"] or ""):
+                minor += 1; continue
+            key = (depth(r["span_id"]), n)
+            if key == last_key:
+                repeat += 1; continue
+            if repeat:
+                print(f"   {'':>8} {'  ' * (last_key[0] + 1)}  … and {repeat} more {last_key[1]}"); repeat = 0
+            last_key = key
+            line = f"SPAN   {n}  {ms(r['end_ns'] - r['ts_ns']) if r['end_ns'] else ''}"
+        else:
+            line = f"EVENT  {n}"
+        pid = a.get("prompt.id")
+        ind = "  " * (depth(r["span_id"]) + 1) if r["kind"] == "span" else "    "
+        if shown < 80:
+            print(f"   {rel(r["ts_ns"])} {ind}{line}" + (f"   [prompt {str(pid)[:8]}]" if pid else ""))
+        shown += 1
+    if shown > 80:
+        print(f"   … {shown - 80} more")
+    if minor:
+        print(f"   ({minor} stored spans under 50 ms not listed)")
+    if undated:
+        print(f"   ({undated} events had no timestamp and are not placed on the timeline)")
+    ru = c.execute("select service, name, sum(n), sum(total_ns) from span_rollup where task_id=? or (task_id='' and minute between ? and ?) group by service, name order by 3 desc",
+                   (t["id"], T0 // 60_000_000_000, (t["end_ns"] or time.time_ns()) // 60_000_000_000)).fetchall()
+    if ru:
+        print("   short spans (<2 ms, no error) rolled up: " + ", ".join(f"{r[1]}×{r[2]}" for r in ru[:6]) + (f" … {len(ru) - 6} more names" if len(ru) > 6 else ""))
+    mcost = [A(r) for r in rec if r["kind"] == "metric" and r["name"] == "claude_code.cost.usage"]
+    print("\n  COST")
+    print(f"   model calls: {len(calls)}   tokens in={tokens['in']:,} out={tokens['out']:,} cache_read={tokens['cache_read']:,} cache_write={tokens['cache_write']:,}")
+    print(f"   total: ${cost:.5f}   (sum of per-call cost reported by the agent itself; Ollama calls are $0 API cost)")
+    if mcost:
+        print(f"   cross-check: claude_code.cost.usage metric points sum ${sum(m.get('_value') or 0 for m in mcost):.5f}")
+    if not any(A(r).get("cost_usd") is not None or A(r).get("cost.usd") is not None for r in allrec):
+        print("   no per-call cost in this agent's telemetry: tokens are observed, dollar cost is unknown (no price table is assumed)")
+    print("\n  OUTCOME")
+    print(f"   agent exit: {t['exit_code']}   verification: {t['verify_cmd'] or '—'} -> "
+          + ("not run" if t["verify_exit"] is None else f"exit {t['verify_exit']} ({'PASSED' if t['verify_exit'] == 0 else 'FAILED'}) in {t['verify_ms']} ms"))
+    print(f"   changes: {t['git_diff'] or '—'}   user acceptance: {'accepted' if t['accepted'] == 1 else 'rejected' if t['accepted'] == 0 else 'pending'}"
+          + (f" ({t['accept_note']})" if t["accept_note"] else ""))
+    ov = json.loads(t["overhead"] or "{}")
+    print("\n  RESOURCES (observed, process tree of the agent, 1 s samples)")
+    print(f"   peak processes {ov.get('peak_procs')}   peak working set {ov.get('peak_rss_mb')} MB   executables: {', '.join(ov.get('exes', []))}")
+    last = c.execute("select cpu_s from sample where task_id=? order by ts_ns desc limit 1", (t["id"],)).fetchone()
+    print(f"   CPU time {last[0]:.1f} s" if last else "   no samples")
+    print("\n  NETWORK (observed TCP endpoints of those processes; names from this machine's DNS cache)")
+    names = dns_cache()
+    conns = c.execute("select exe, remote, min(first_ns) f, max(last_ns) l, sum(seen) s from conn where task_id=? group by exe, remote order by s desc", (t["id"],)).fetchall()
+    for r in conns[:12]:
+        ip = r["remote"].rsplit(":", 1)[0].strip("[]")
+        print(f"   {r['exe']:<14} {r['remote']:<28} {','.join(sorted(names.get(ip, []))[:2]) or '(no cached name)':<34} {rel(r['f'])} → {rel(r['l'])}  {r['s']} socket-samples")
+    if len(conns) > 12:
+        print(f"   … {len(conns) - 12} more")
+    trinetra_history(c, t, ov.get("exes", []))
+    print("\n  CORRELATION (inferred: same process tree and overlapping time, not packet-level proof)")
+    for ts, te, svc in calls[:6]:
+        ov_c = [r for r in conns if r["f"] <= te + 1_000_000_000 and r["l"] >= ts - 1_000_000_000 and r["remote"].endswith(":443")]
+        tgt = sorted({(r["exe"], r["remote"]) for r in ov_c})
+        desc = "; ".join(f"{e} → {rm} ({','.join(sorted(names.get(rm.rsplit(':', 1)[0].strip('[]'), []))[:1]) or '?'})" for e, rm in tgt[:3])
+        print(f"   model call {rel(ts)}–{rel(te)} [{svc}] ↔ {desc or 'no HTTPS connection seen in that window (local model or sampling gap)'}")
+    print("\n  COLLECTOR OVERHEAD (measured)")
+    print(f"   collector CPU {ov.get('collector_cpu_s')} s, RSS {ov.get('collector_rss_mb')} MB; OTLP {ov.get('otlp_requests')} requests / {ov.get('otlp_records')} records / "
+          f"{ov.get('otlp_bytes', 0) / 1024:.0f} KiB, mean {ov.get('otlp_handle_ms_mean')} ms per request, rejected {ov.get('otlp_rejected')} {ov.get('by_kind')}; "
+          f"sampler {ov.get('sampler_ticks')} ticks × {ov.get('sampler_ms_mean')} ms" + (f"; last error {ov['last_error']}" if ov.get("last_error") else ""))
+    print("=" * 96)
+
+def trinetra_history(c, t, exes):
+    """What Trinetra itself observed for these executables (its history.sqlite, opened read-only)."""
+    h = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "app.trinetra.desktop" / "history.sqlite"
+    print("\n  TRINETRA (the running app's own capture: services from DNS/TLS/QUIC evidence, networks by ASN; 5-minute cells, read-only)")
+    if not h.exists():
+        print("   Trinetra history not found"); return
+    try:
+        with closing(sqlite3.connect(f"file:{h}?mode=ro", uri=True, timeout=5)) as hc:
+            ids = [i for (i, path) in hc.execute("select id, path from apps") if Path(path.replace("\\", "/")).name.lower() in {e.lower() for e in exes}]
+            if not ids:
+                ids = [i for (i, n) in hc.execute("select id, name from apps") if any(n.lower() == Path(e).stem.lower().replace("-", " ") for e in exes)]
+            lo, hi = (t["start_ns"] // 10**9) // 300 * 300, (t["end_ns"] or time.time_ns()) // 10**9
+            q = "select kind, a, b, org, sum(bytes_in), sum(bytes_out), max(observed) from cells where start between ? and ? and kind in ('as','an') and a in (%s) group by kind, a, b, org order by 5+6 desc" % ",".join("?" * len(ids))
+            rows = hc.execute(q, (lo, hi, *ids)).fetchall() if ids else []
+    except sqlite3.Error as e:
+        print(f"   history unavailable: {e}"); return
+    if not rows:
+        print(f"   no cells yet for {', '.join(ids) or 'these executables'} in this window (cells are written when a 5-minute period closes; re-run `report {t['id']}` later)"); return
+    for kind, app, b, org, bi, bo, obs in rows[:10]:
+        what = f"service {b or '(not identified)'}  [{'seen in the connection' if obs else 'inferred'}]" if kind == "as" else f"network AS{b} {org}"
+        print(f"   {app:<12} → {what:<58} ↓{bi / 1024:,.0f} KiB ↑{bo / 1024:,.0f} KiB")
+    print("   (cells cover the whole 5-minute period, so they may include the same app's other activity: inferred overlap)")
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd_name", required=True)
+    r = sub.add_parser("run"); r.add_argument("--task", required=True); r.add_argument("--project", default="default")
+    r.add_argument("--verify"); r.add_argument("--cwd"); r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--flush", type=float, default=6.0); r.add_argument("--claude-auth", choices=["inherit", "login"], default="inherit"); r.add_argument("--ollama-proxy", action="store_true")
+    r.add_argument("--capture-content", action="store_true", help="store prompt/content attribute values (off by default)")
+    r.add_argument("cmd", nargs=argparse.REMAINDER)
+    s = sub.add_parser("serve"); s.add_argument("--ollama-proxy", action="store_true"); s.add_argument("--capture-content", action="store_true")
+    ac = sub.add_parser("accept"); ac.add_argument("task_id"); ac.add_argument("verdict", choices=["yes", "no"]); ac.add_argument("--note")
+    rp = sub.add_parser("report"); rp.add_argument("task_id", nargs="?")
+    a = ap.parse_args()
+    if a.cmd_name == "run":
+        a.cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+        if not a.cmd:
+            ap.error("run needs an agent command after --")
+        cmd_run(a)
+    elif a.cmd_name == "serve":
+        cmd_serve(a)
+    elif a.cmd_name == "accept":
+        cmd_accept(a)
+    else:
+        report(a.task_id)
+
+if __name__ == "__main__":
+    main()
