@@ -93,6 +93,18 @@ pub fn by_host(host: &str) -> Option<AiService> {
     })
 }
 
+/// Ports of the inference engines in the catalogue (the loopback source's filter).
+#[must_use]
+pub fn engine_ports() -> &'static [u16] {
+    static P: OnceLock<Vec<u16>> = OnceLock::new();
+    P.get_or_init(|| {
+        let mut v: Vec<u16> = catalog().local.iter().flat_map(|r| r.ports.iter().copied()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    })
+}
+
 /// An inference engine by the process listening on this machine, else by a distinctive port.
 /// `remote_private`: the peer is another machine on a private network (else this machine).
 #[must_use]

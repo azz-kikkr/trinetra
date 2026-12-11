@@ -140,6 +140,7 @@ fn ai_live() {
         println!("usage {:<20} -> {:<14} {:?}/{:?} via {} in {} out {}", u.key.app, u.key.service.service, u.key.service.location, u.key.service.kind, u.key.service.basis, u.bytes_in, u.bytes_out);
     }
     println!("stats {:?}", snap.stats);
+    println!("loopback {:?}", snap.stats.loopback);
     println!("process CPU during workload: {cpu:?} s (whole Monitor, not only the AI engine)");
     let stored: i64 = rusqlite::Connection::open(dir.join("ai.sqlite"))
         .and_then(|c| c.query_row("select count(*) from answer", [], |r| r.get(0)))
@@ -165,4 +166,94 @@ fn cpu_seconds() -> Option<f64> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     let f: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
     Some((f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?) / 100.0)
+}
+
+/// Fake inference engine on loopback port 1234 (LM Studio's port; no model loaded): streamed answers
+/// as chunked tokens every 15-40 ms after a delay, or one delayed block. Checks the loopback source,
+/// direction by engine port, labelling and detection on this machine.
+#[test]
+#[ignore = "opens the loopback capture and a local server on port 1234"]
+fn ai_live_loopback() {
+    use std::net::TcpListener;
+    let Ok(listener) = TcpListener::bind("127.0.0.1:1234") else {
+        println!("port 1234 busy; skipped");
+        return;
+    };
+    std::thread::spawn(move || {
+        for (n, conn) in listener.incoming().enumerate() {
+            let Ok(mut c) = conn else { continue };
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    let mut len = 0usize;
+                    loop {
+                        line.clear();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap_or(0);
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    if r.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    let streamed = !String::from_utf8_lossy(&body).contains("\"stream\":false");
+                    std::thread::sleep(Duration::from_millis(150 + 97 * (n as u64 % 7)));
+                    if streamed {
+                        let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n");
+                        for i in 0..(40 + 13 * (n % 5)) {
+                            let tok = format!("{{\"message\":{{\"content\":\"token{i}\"}},\"done\":false,\"pad\":\"................................................................................\"}}\n");
+                            let _ = write!(c, "{:x}\r\n{tok}\r\n", tok.len());
+                            std::thread::sleep(Duration::from_millis(15 + (i as u64 * 7) % 25));
+                        }
+                        let _ = c.write_all(b"0\r\n\r\n");
+                    } else {
+                        let block = "x".repeat(900);
+                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{block}", block.len());
+                    }
+                }
+            });
+        }
+    });
+    let monitor = Monitor::start(None);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(20) && monitor.now().state != crate::backend::MonitorState::Running {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let mut truth = vec![];
+    let mut kept: Option<TcpStream> = None;
+    for i in 0..10 {
+        let streamed = i % 5 != 4;
+        let body = format!(r#"{{"model":"fake","stream":{streamed}}}"#);
+        let mut fresh = None;
+        let conn = if i % 2 == 0 { &mut fresh } else { &mut kept };
+        if let Some(t) = ask(conn, "127.0.0.1:1234", "/api/chat", &body, streamed) {
+            truth.push(t);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    drop(kept);
+    std::thread::sleep(Duration::from_secs(10));
+    let snap = monitor.ai().expect("engine running");
+    println!("loopback {:?}", snap.stats.loopback);
+    let found: Vec<_> = snap.answers.iter().filter(|a| a.service.service == "LM Studio").collect();
+    let tp = truth.iter().filter(|t| found.iter().any(|a| (a.answer.start_us - t.start_us).abs() <= 1_500_000)).count();
+    for a in &found {
+        println!("found {:?} {:?} app {} via {} ttfb {:.0} ms dur {:.0} ms", a.answer.kind, a.service.location, a.app, a.service.basis, a.answer.ttfb_ms, a.answer.duration_ms);
+    }
+    for u in snap.usage.iter().filter(|u| u.key.service.service == "LM Studio") {
+        println!("usage {} -> {} {:?} in {} out {} (payload bytes)", u.key.app, u.key.service.service, u.key.service.location, u.bytes_in, u.bytes_out);
+    }
+    println!("answers {} found {tp} extra {}", truth.len(), found.len().saturating_sub(tp));
+    crate::backend::shutdown();
+    assert!(snap.stats.loopback.as_deref().is_some_and(|s| s.starts_with("capturing")), "loopback source not running");
+    assert_eq!(tp, truth.len());
+    assert_eq!(found.len(), truth.len());
 }

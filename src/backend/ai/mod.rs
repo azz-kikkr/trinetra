@@ -18,6 +18,7 @@
 
 pub mod catalog;
 pub mod detect;
+mod loopback;
 mod store;
 
 use catalog::{AiService, Location};
@@ -54,6 +55,8 @@ struct Frame {
     ts_us: i64,
     link: i32,
     from_local: bool,
+    /// From the loopback source: direction is decided by the engine port, not by addresses
+    loopback: bool,
     len: u16,
     buf: [u8; HEADER_COPY],
 }
@@ -103,6 +106,8 @@ pub struct Stats {
     pub events_buffered: usize,
     pub answers: u64,
     pub store_error: Option<String>,
+    /// Loopback source status (engines on this machine)
+    pub loopback: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -177,6 +182,7 @@ pub fn init(data_dir: Option<PathBuf>) {
         .is_ok()
     {
         let _ = std::thread::Builder::new().name("ai".into()).spawn(move || worker(&rx, data_dir));
+        loopback::start();
     }
 }
 
@@ -189,6 +195,10 @@ pub fn set_cloud_answers(on: bool) {
 
 /// Called by the capture loop for each frame. Cheap and never blocks: one bounded copy.
 pub fn tap(header: &PacketHeader, data: &[u8], link: i32, from_local: bool) {
+    push(header, data, link, from_local, false);
+}
+
+fn push(header: &PacketHeader, data: &[u8], link: i32, from_local: bool, loopback: bool) {
     let Some(e) = ENGINE.get() else { return };
     e.frames.fetch_add(1, Ordering::Relaxed);
     let n = data.len().min(HEADER_COPY);
@@ -196,7 +206,7 @@ pub fn tap(header: &PacketHeader, data: &[u8], link: i32, from_local: bool) {
     buf[..n].copy_from_slice(&data[..n]);
     #[allow(clippy::useless_conversion)]
     let ts_us = i64::from(header.ts.tv_sec) * 1_000_000 + i64::from(header.ts.tv_usec);
-    let f = Frame { ts_us, link, from_local, len: u16::try_from(n).unwrap_or(0), buf };
+    let f = Frame { ts_us, link, from_local, loopback, len: u16::try_from(n).unwrap_or(0), buf };
     if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = e.tx.try_send(f) {
         e.dropped.fetch_add(1, Ordering::Relaxed);
     }
@@ -224,6 +234,10 @@ pub fn note(
         s.labels.insert(key, Label { app: app.to_owned(), service: service.clone() });
     }
     let Some(service) = service else { return };
+    add_usage(&mut s, app, service, bytes_in, bytes_out, now_unix);
+}
+
+fn add_usage(s: &mut Shared, app: &str, service: AiService, bytes_in: u64, bytes_out: u64, now_unix: u64) {
     let observed = service.observed;
     let uk = UsageKey { app: app.to_owned(), service };
     if s.usage.len() < MAX_USAGE_KEYS || s.usage.contains_key(&uk) {
@@ -271,7 +285,8 @@ pub fn snapshot() -> Option<Snapshot> {
         notes: vec![
             "answers, time to first response and durations are inferred from packet timing",
             "tokens, models and costs are unknown unless an agent or engine reports them (native telemetry)",
-            "engines on this machine reached over loopback are visible only if the capture includes the loopback interface",
+            "engines on this machine are seen through the loopback source (see stats.loopback); if it is unavailable they are unknown, not absent",
+            "the app using an engine on this machine is read from the OS socket table (inferred; short connections may be unattributed)",
         ],
     })
 }
@@ -344,8 +359,21 @@ fn decode_frame(f: &Frame) -> Option<(ConnKey, Ev)> {
         17 => (u32::from(be16(off + 4)?).saturating_sub(8), true),
         _ => return None,
     };
-    let key = if f.from_local { (src, sp, dst, dp, udp) } else { (dst, dp, src, sp, udp) };
-    Some((key, Ev { t_us: f.ts_us, up: f.from_local, len }))
+    let up = if f.loopback {
+        // client -> engine is upstream; the key's remote side is the engine
+        let ports = catalog::engine_ports();
+        if ports.contains(&dp) {
+            true
+        } else if ports.contains(&sp) {
+            false
+        } else {
+            return None;
+        }
+    } else {
+        f.from_local
+    };
+    let key = if up { (src, sp, dst, dp, udp) } else { (dst, dp, src, sp, udp) };
+    Some((key, Ev { t_us: f.ts_us, up, len }))
 }
 
 fn apply_label(c: &mut Conn, label: Option<&Label>, cloud: bool) {
@@ -359,7 +387,7 @@ fn apply_label(c: &mut Conn, label: Option<&Label>, cloud: bool) {
     };
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 fn worker(rx: &Receiver<Frame>, data_dir: Option<PathBuf>) {
     let Some(e) = ENGINE.get() else { return };
     let p = Params::default();
@@ -368,6 +396,7 @@ fn worker(rx: &Receiver<Frame>, data_dir: Option<PathBuf>) {
         lock(e).stats.store_error = Some(err.clone());
     }
     let mut conns: HashMap<ConnKey, Conn> = HashMap::new();
+    let mut procs = loopback::Procs::default();
     let mut found: Vec<(ConnKey, Answer)> = vec![];
     let mut refused = 0u64;
     let mut last_maint = Instant::now();
@@ -387,7 +416,8 @@ fn worker(rx: &Receiver<Frame>, data_dir: Option<PathBuf>) {
         }
         let cloud = e.cloud_answers.load(Ordering::Relaxed);
         {
-            let s = lock(e);
+            let mut s = lock(e);
+            let now_unix = u64::try_from(unix_us() / 1_000_000).unwrap_or(0);
             for (key, ev) in batch.drain(..).filter_map(|f| decode_frame(&f)) {
                 if ev.len == 0 && !conns.contains_key(&key) {
                     continue;
@@ -402,7 +432,14 @@ fn worker(rx: &Receiver<Frame>, data_dir: Option<PathBuf>) {
                     apply_label(c, s.labels.get(&key), cloud);
                 }
                 match &c.label {
-                    State::Analyse(_, engine) => {
+                    State::Analyse(l, engine) => {
+                        if key.2.is_loopback()
+                            && let Some(svc) = &l.service
+                        {
+                            // the tick never sees loopback: payload bytes are counted here
+                            let (bi, bo) = if ev.up { (0, u64::from(ev.len)) } else { (u64::from(ev.len), 0) };
+                            add_usage(&mut s, &l.app, svc.clone(), bi, bo, now_unix);
+                        }
                         for a in c.seg.push(ev, &p, *engine, SEGMENT_CAP) {
                             found.push((key, a));
                         }
@@ -421,8 +458,12 @@ fn worker(rx: &Receiver<Frame>, data_dir: Option<PathBuf>) {
             let now = unix_us();
             {
                 // connections that ended before the monitor labelled them get no further packets
-                let s = lock(e);
+                let mut s = lock(e);
                 for (key, c) in conns.iter_mut().filter(|(_, c)| matches!(c.label, State::Pending)) {
+                    if key.2.is_loopback() && !s.labels.contains_key(key) {
+                        let l = procs.label(key);
+                        s.labels.insert(*key, l);
+                    }
                     apply_label(c, s.labels.get(key), cloud);
                 }
             }
@@ -522,7 +563,7 @@ mod tests {
         tcp[12] = 0x50;
         let mut buf = [0u8; HEADER_COPY];
         buf[..f.len()].copy_from_slice(&f);
-        let fr = Frame { ts_us: 5, link: 1, from_local: true, len: 54, buf };
+        let fr = Frame { ts_us: 5, link: 1, from_local: true, loopback: false, len: 54, buf };
         let (k, ev) = decode_frame(&fr).unwrap_or_else(|| unreachable!());
         assert_eq!(k, ("10.0.0.2".parse().unwrap_or_else(|_| unreachable!()), 50000, "10.0.0.9".parse().unwrap_or_else(|_| unreachable!()), 11434, false));
         assert_eq!((ev.up, ev.len), (true, 100));
@@ -545,7 +586,7 @@ mod tests {
         udp[4..6].copy_from_slice(&(8u16 + 1200).to_be_bytes());
         let mut buf = [0u8; HEADER_COPY];
         buf[..f.len()].copy_from_slice(&f);
-        let fr = Frame { ts_us: 1, link: 1, from_local: false, len: u16::try_from(f.len()).unwrap_or(0), buf };
+        let fr = Frame { ts_us: 1, link: 1, from_local: false, loopback: false, len: u16::try_from(f.len()).unwrap_or(0), buf };
         let (k, ev) = decode_frame(&fr).unwrap_or_else(|| unreachable!());
         assert_eq!((k.1, k.3, k.4, ev.up, ev.len), (50001, 443, true, false, 1200));
     }
@@ -568,13 +609,13 @@ mod tests {
         let mut buf = [0u8; HEADER_COPY];
         for i in 0..n {
             buf.copy_from_slice(&f[..HEADER_COPY]);
-            let _ = tx.try_send(Frame { ts_us: i64::from(i), link: 1, from_local: false, len: 160, buf });
+            let _ = tx.try_send(Frame { ts_us: i64::from(i), link: 1, from_local: false, loopback: false, len: 160, buf });
             if i % 8192 == 0 {
                 while rx.try_recv().is_ok() {}
             }
         }
         let tap_ns = t.elapsed().as_nanos() as f64 / f64::from(n);
-        let fr = Frame { ts_us: 0, link: 1, from_local: false, len: 160, buf };
+        let fr = Frame { ts_us: 0, link: 1, from_local: false, loopback: false, len: 160, buf };
         let t = Instant::now();
         let mut k = 0usize;
         for _ in 0..n {

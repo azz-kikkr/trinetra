@@ -37,6 +37,8 @@ pub struct Params {
     pub min_bursts: usize,
     pub max_ttfb_us: i64,
     pub split_us: i64,
+    /// Least wait before a non-streamed engine answer (metadata calls answer in ~30 ms)
+    pub min_wait_us: i64,
 }
 
 impl Default for Params {
@@ -56,6 +58,7 @@ impl Default for Params {
             min_bursts: 5,
             max_ttfb_us: 60_000_000,
             split_us: 1_000_000,
+            min_wait_us: 150_000,
         }
     }
 }
@@ -176,7 +179,7 @@ pub fn detect(ev: &[Ev], p: &Params, engine: bool) -> Vec<Answer> {
             let resp: Vec<&Span> = bursts.iter().filter(|b| b.0 > g.1 && b.0 - g.1 <= p.max_ttfb_us).take(3).collect();
             let Some(b) = resp.first() else { continue };
             let single = resp.len() < 3 || resp[2].0 - b.1 > p.gap_us;
-            if b.0 - g.1 >= 300_000 && single && b.0 > covered_until {
+            if b.0 - g.1 >= p.min_wait_us && single && b.0 > covered_until {
                 let end = resp.iter().take_while(|x| x.0 - b.1 <= 1_000_000).map(|x| x.1).max().unwrap_or(b.1);
                 out.push(Answer {
                     kind: AnswerKind::NonStreamed,
