@@ -18,7 +18,9 @@ function providerFor(host) {
 
 // Replace ids and long tokens in a path so it can be stored without identifying anything.
 function template(path) {
-  return path.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "{id}")
+  return path.replace(/\/(organizations|chat_conversations|c|g|project|projects|gem|app)\/[^/]+/gi, "/$1/{id}")  // id slots
+             .replace(/\/(?=[^/]*\d)(?=[^/]*[A-Za-z])[A-Za-z0-9_-]{8,}(?=\/|$)/g, "/{id}")  // any mixed letter+digit segment
+             .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "{id}")
              .replace(/\/[A-Za-z0-9_-]{20,}(?=\/|$)/g, "/{token}").replace(/\/\d{3,}(?=\/|$)/g, "/{n}");
 }
 

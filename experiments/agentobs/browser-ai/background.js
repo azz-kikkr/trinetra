@@ -9,7 +9,9 @@ const HOSTS = ["*://chatgpt.com/*", "*://chat.openai.com/*", "*://claude.ai/*", 
 const MAX_PENDING = 500, MAX_QUEUE = 1000;
 const pending = new Map();   // requestId -> metadata (bounded)
 let queue = [];              // spans waiting for export (bounded)
-const recent = [];  // diagnostics: last 50 AI-site requests, templated path only, memory only, never exported
+const recent = [];  // diagnostics: last 100 AI-site POSTs, templated path only, memory only, never exported
+// Google RPC method ids (e.g. "MaZiqc") name the function called, not user content; everything else in the query is dropped
+const rpcIds = (url) => { try { const v = new URL(url).searchParams.get("rpcids"); return v && /^[A-Za-z0-9,]{1,64}$/.test(v) ? v : undefined; } catch { return undefined; } };
 const stats = { answers: 0, other: 0, exported: 0, export_failures: 0, dropped: 0 };
 
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -37,10 +39,10 @@ B.webRequest.onHeadersReceived.addListener((d) => {
 
 async function finish(d, error) {
   const p = pending.get(d.requestId); if (!p) return;
-  pending.delete(d.requestId);
+  pending.delete(d.requestId); openReported.delete(d.requestId);
   const dur = d.timeStamp - p.t0;
   const c = classify(p.method, p.url, p.ctype, dur);
-  if (c) { recent.push({ t: Math.round(p.t0 / 1000) % 100000, host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: d.statusCode || p.status || 0, err: error || undefined, ms: Math.round(dur), kind: c.kind }); if (recent.length > 50) recent.shift(); }
+  if (c && p.method !== "GET") { recent.push({ t0: p.t0, at: new Date(p.t0).toTimeString().slice(0, 8), rpc: rpcIds(p.url), host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: d.statusCode || p.status || 0, err: error || undefined, ms: Math.round(dur), kind: c.kind }); if (recent.length > 100) { recent.shift(); diagSent = Math.max(0, diagSent - 1); } }
   if (!c || c.kind === "other") { stats.other++; return; }
   const op = c.kind === "stream" ? "web.stream" : c.kind === "action" ? "web.action" : "chat";
   stats[op === "chat" ? "answers" : op === "web.stream" ? "streams" : "actions"] = (stats[op === "chat" ? "answers" : op === "web.stream" ? "streams" : "actions"] || 0) + 1;
@@ -69,7 +71,30 @@ async function finish(d, error) {
 B.webRequest.onCompleted.addListener((d) => finish(d, null), { urls: HOSTS });
 B.webRequest.onErrorOccurred.addListener((d) => finish(d, d.error || "error"), { urls: HOSTS });
 
+// Diagnostics for the local receiver, so protocol changes can be diagnosed without the devtools console:
+// finished AI-site POSTs and requests open longer than 5 s, as templated path + method + type + status + timing.
+// Same limits as `recent`: no query string (except Google RPC method ids), no headers, no bodies. Bounded.
+let diagSent = 0; const openReported = new Set();
+function diagSpans() {
+  const out = [], now = Date.now();
+  const mk = (r, t0, t1, open) => ({ traceId: hex(16), spanId: hex(8), name: "web request (diagnostic)", kind: 3,
+    startTimeUnixNano: String(BigInt(Math.round(t0 * 1e3)) * 1000n), endTimeUnixNano: String(BigInt(Math.round(t1 * 1e3)) * 1000n),
+    attributes: [attr("gen_ai.operation.name", "web.diag"), attr("server.address", r.host), attr("http.request.method", r.method),
+                 attr("url.template", r.path), attr("http.response.content_type", r.type || ""), attr("http.response.status_code", r.status || 0),
+                 attr("trinetra.kind", r.kind || "?"), attr("trinetra.open", open ? 1 : 0), ...(r.rpc ? [attr("trinetra.rpc", r.rpc)] : [])] });
+  for (const r of recent.slice(diagSent)) out.push(mk(r, r.t0, r.t0 + r.ms, false));
+  diagSent = recent.length;
+  for (const [id, p] of pending) {
+    if (now - p.t0 < 5000 || openReported.has(id) || openReported.size > 200) continue;
+    openReported.add(id);
+    const c = classify(p.method, p.url, p.ctype, 0); if (!c) continue;
+    out.push(mk({ host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: p.status, kind: c.kind, rpc: rpcIds(p.url) }, p.t0, now, true));
+  }
+  return out.slice(-200);
+}
+
 async function flush() {
+  const diag = diagSpans(); if (diag.length) queue.push(...diag);
   if (!queue.length) return;
   const spans = queue; queue = [];
   const body = { resourceSpans: [{ resource: { attributes: [attr("service.name", "trinetra-browser"), attr("trinetra.agent", "web-ai")] },
