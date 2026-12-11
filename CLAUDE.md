@@ -2,9 +2,15 @@
 
 Trinetra is a local-first **network** observability and packet investigation app (Rust engine
 from Sniffnet + Tauri 2 + React). CPU/GPU/RAM/AI monitoring is out of scope.
-Current branch: `dev/v0.4` (merged to `main` for the public beta). v0.4.0-rc.1 is published (tag at `19fa250`) as the public beta. **Features are frozen:**
-real-world validation only (`docs/VALIDATION-v0.4.md`); fix confirmed defects only; no v0.5 work.
-Open issues: `docs/KNOWN-ISSUES.md`. Change `main` only through a reviewed merge; never touch tags `v0.1.0`, `v0.2.0`; v0.2.0 stays Latest.
+v0.4.0-rc.1 is published (tag at `19fa250`) as the public beta; v0.2.0 stays Latest. Never move or delete release tags.
+
+## Branches
+- `main`: the public beta. Changes only through a reviewed pull request.
+- `dev/v0.4`: maintenance of the beta. **Features are frozen:** real-world validation
+  (`docs/VALIDATION-v0.4.md`) and confirmed-defect fixes only. Open issues: `docs/KNOWN-ISSUES.md`.
+- `experimental/ai-observability`: system-level and AI-agent observability experiments (OpenTelemetry,
+  eBPF, ETW). Experimental code, dependencies and instrumentation stay under `experiments/` and must not
+  change the shipped app. CI does not build `experimental/*` pushes. Nothing merges to `main` without review.
 
 ## Layout
 - `src/backend/` — the one authoritative backend (`Monitor`). Child modules may add
