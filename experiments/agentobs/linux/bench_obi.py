@@ -73,7 +73,8 @@ def main():
         for r in range(ROUNDS):
             res["off"].append(block(tool.pid, oll.pid))
             obi_env = dict(os.environ, OTEL_EBPF_AUTO_TARGET_EXE=f"{EXP}/bin/*", OTEL_EXPORTER_OTLP_ENDPOINT=OTLP,
-                           OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf", OTEL_EBPF_LOG_LEVEL="warn", OTEL_EBPF_METRICS_INTERVAL="10s")
+                           OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf", OTEL_EBPF_LOG_LEVEL="warn", OTEL_EBPF_METRICS_INTERVAL="10s",
+                           OTEL_EBPF_BPF_FS_PATH="/opt/trinetra-obi/bpffs")
             obi = subprocess.Popen(["timeout", "600", OBI], env=obi_env, stdout=open(EXP / f"obi-bench-{r}.log", "w"), stderr=subprocess.STDOUT)
             time.sleep(15)  # discovery + attach
             opid = next((p for p in tree(obi.pid) if p != obi.pid), obi.pid)

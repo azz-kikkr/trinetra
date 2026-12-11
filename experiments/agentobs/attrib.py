@@ -23,6 +23,16 @@ def local_model(a):
     """Claude Code pointed at a non-Anthropic endpoint (e.g. Ollama) with a non-Claude model."""
     return str(a.get("anthropic.custom_base_url")).lower() == "true" and not str(a.get("model", "")).startswith("claude")
 
+def provider(a, svc):
+    p = a.get("gen_ai.provider.name") or a.get("gen_ai.system")
+    if p:
+        return p
+    if svc.startswith("codex"):
+        return "openai"
+    if svc == "claude-code" or a.get("anthropic.provider"):
+        return "anthropic" if str(a.get("anthropic.custom_base_url")).lower() != "true" else "local (via Anthropic API)"
+    return "unknown"
+
 def billing(a, c):
     """How a call is paid for, from the agent's own attributes. Returns (class, detail).
     charged: pay-per-use API key, the cost is (or estimates) a real charge
@@ -31,6 +41,8 @@ def billing(a, c):
     unknown: cannot tell (e.g. a third-party gateway)"""
     if c["how"].startswith("local"):
         return ("local", "local model")
+    if a.get("trinetra.source") == "browser-extension":
+        return ("web", f"{a.get('trinetra.app')} web app")
     if a.get("anthropic.plan"):
         return ("subscription", f"Claude plan {a['anthropic.plan']}")
     am = str(a.get("auth_mode") or "").lower()
@@ -72,12 +84,18 @@ def model_calls(recs):
             est = estimate(a.get("model"), inp, cached, out)
             c = dict(ts=r["ts"], te=r["ts"], model=a.get("model"), inp=inp, out=out, cached=cached, cost=est,
                      how="ESTIMATED" if est is not None else "unknown (model not in prices.json)", attempt=1, ok=True, qs=None)
+        elif r["service"] == "trinetra-browser" and a.get("gen_ai.operation.name") == "chat":
+            # web app answer seen by the browser extension: timing and status only; tokens and model are not visible
+            c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.request.model") or f"{a.get('trinetra.app')} (model not visible)",
+                     inp=0, out=0, cached=0, cost=None, how="unknown (web app: no token counts without reading content)",
+                     attempt=num(a.get("attempt")) or 1, ok='"code": 2' not in (r["status"] or ""), qs=None)
         elif n.startswith("chat ") and r["service"] == "ollama-proxy":
             c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.response.model"), inp=num(a.get("gen_ai.usage.input_tokens")),
                      out=num(a.get("gen_ai.usage.output_tokens")), cached=0, cost=0.0, how="local ($0 API)", attempt=1,
                      ok='"code": 2' not in (r["status"] or ""), qs=None)
         if c:
-            c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id"), billing=billing(a, c))
+            c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id") or a.get("gen_ai.conversation.id"),
+                     billing=billing(a, c), provider=provider(a, r["service"]), session=a.get("session.id") or a.get("gen_ai.conversation.id") or a.get("conversation.id"))
             calls.append(c)
     return calls
 
@@ -142,12 +160,13 @@ def cost_classes(calls, energy=None, out=print):
         else:
             e["usd"] += c["cost"]; e["est"] |= c["how"] == "ESTIMATED"
     label = {"charged": "actually charged (pay-per-use)", "subscription": "API-equivalent value (covered by subscription; not a charge)",
-             "local": "local inference (no API charge)", "unknown": "billing unknown"}
+             "local": "local inference (no API charge)", "web": "web app answers (free or paid plan not visible; no per-answer price)",
+             "unknown": "billing unknown"}
     out("   cost by kind:")
-    for cls in ("charged", "subscription", "local", "unknown"):
+    for cls in ("charged", "subscription", "web", "local", "unknown"):
         if cls in tot:
             e = tot[cls]
-            amt = "—" if cls == "local" else (f"${e['usd']:.5f}" + (" ESTIMATED" if e["est"] else "") + (f" + {e['unknown']} calls unknown" if e["unknown"] else "")) if e["n"] > e["unknown"] else "unknown"
+            amt = "n/a" if cls in ("local", "web") else (f"${e['usd']:.5f}" + (" ESTIMATED" if e["est"] else "") + (f" + {e['unknown']} calls unknown" if e["unknown"] else "")) if e["n"] > e["unknown"] else "unknown"
             out(f"     {label[cls]:<62} {e['n']:>3} calls  {amt}   [{'; '.join(sorted(e['detail']))}]")
     if "subscription" in tot:
         out("     subscription fee itself: not apportioned (no plan price configured): unknown per task")
@@ -171,31 +190,37 @@ def summarize(recs, out=print, energy=None):
         out(f"   note: the agent reported ${ign:.5f} for calls to a local model; that is its own price table applied to a non-Claude model, not a cost (ignored)")
     total = sum(c["cost"] for c in known)
     cost_classes(calls, energy, out)
-    out(f"   {len(calls)} model calls, dollar figures total ${total:.5f} ({', '.join(hows)})" + (f"; {len(calls) - len(known)} calls with unknown cost not included" if len(known) < len(calls) else ""))
+    out(f"   {len(calls)} model calls, dollar figures total " + (f"${total:.5f}" if known else "unknown") + f" ({', '.join(hows)})" + (f"; {len(calls) - len(known)} calls with unknown cost not included" if len(known) < len(calls) else ""))
     def group(key, label):
         g = {}
         for c in calls:
-            k = key(c); e = g.setdefault(k, [0, 0.0, 0, 0, 0])
-            e[0] += 1; e[1] += c["cost"] or 0; e[2] += c["inp"]; e[3] += c["out"]; e[4] += c["cached"]
+            k = key(c); e = g.setdefault(k, [0, 0.0, 0, 0, 0, 0])
+            e[0] += 1; e[1] += c["cost"] or 0; e[2] += c["inp"]; e[3] += c["out"]; e[4] += c["cached"]; e[5] += c["cost"] is None
         out(f"   by {label}:")
-        for k, (n, usd, i, o, ca) in sorted(g.items(), key=lambda x: -x[1][1])[:10]:
-            out(f"     {str(k):<34} {n:>3} calls  ${usd:.5f}  in={i:,} (cached {ca:,}) out={o:,}")
+        for k, (n, usd, i, o, ca, unk) in sorted(g.items(), key=lambda x: -x[1][1])[:10]:
+            money = "unknown" if unk == n else f"${usd:.5f}" + (f" + {unk} unknown" if unk else "")
+            toks = "tokens unknown" if unk == n and not (i or o) else f"in={i:,} (cached {ca:,}) out={o:,}"
+            out(f"     {str(k):<34} {n:>3} calls  {money}  {toks}")
     group(lambda c: c["answer"], "answer (turn / interaction)")
     group(lambda c: c["agent"], "agent")
     group(lambda c: c["model"], "model")
-    retry = [c for c in calls if c["attempt"] > 1 or not c["ok"]]
+    group(lambda c: c["provider"], "provider")
+    if len({c["session"] for c in calls}) > 1:
+        group(lambda c: c["session"] or "(no session id)", "session / conversation (ids hashed)")
+    retry = [c for c in calls if c["attempt"] > 1]
+    failed = [c for c in calls if not c["ok"]]
     errs = [r for r in recs if r["name"] in ("api_error", "claude_code.api_error")]
     inj = [r for r in recs if r["name"] == "fault.injected"]
-    out(f"   retries: {len(retry)} successful calls needed attempt > 1 (attempts {[c['attempt'] for c in retry]}), ${sum(c['cost'] or 0 for c in retry):.5f} on retried calls; "
+    out(f"   retries: {len(retry)} calls were retries (attempt > 1), ${sum(c['cost'] or 0 for c in retry):.5f}; {len(failed)} calls failed (error status), ${sum(c['cost'] or 0 for c in failed):.5f}; "
         f"{len(errs)} failed attempts reported by the agent (api_error, no tokens billed)" + (f"; {len(inj)} failures injected (ground truth)" if inj else ""))
     tg = {}
     for c in calls:
         names = c["after_tools"] or ["(no tool result: first call or pure reasoning)"]
         for nm in names:
-            e = tg.setdefault(nm, [0, 0.0]); e[0] += 1; e[1] += (c["cost"] or 0) / len(names)
+            e = tg.setdefault(nm, [0, 0.0, 0]); e[0] += 1; e[1] += (c["cost"] or 0) / len(names); e[2] += c["cost"] is None
     out("   by tool result consumed (inferred: a call is charged to the tool results that finished since that agent's previous call; split evenly):")
-    for k, (n, usd) in sorted(tg.items(), key=lambda x: -x[1][1])[:10]:
-        out(f"     {k:<50} {n:>3} calls  ${usd:.5f}")
+    for k, (n, usd, unk) in sorted(tg.items(), key=lambda x: -x[1][1])[:10]:
+        out(f"     {k:<50} {n:>3} calls  " + ("unknown" if unk == n else f"${usd:.5f}"))
     if inferred_parent:
         out(f"   ({inferred_parent} parentless model events placed in their enclosing span by time: inferred)")
     for s in turns:  # Codex reports per-turn totals: cross-check the sum of per-call tokens
