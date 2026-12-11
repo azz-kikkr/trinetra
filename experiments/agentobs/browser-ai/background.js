@@ -40,13 +40,14 @@ async function finish(d, error) {
   pending.delete(d.requestId);
   const dur = d.timeStamp - p.t0;
   const c = classify(p.method, p.url, p.ctype, dur);
-  if (c) { recent.push({ host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: d.statusCode || p.status || 0, err: error || undefined, ms: Math.round(dur), kind: c.kind }); if (recent.length > 50) recent.shift(); }
+  if (c) { recent.push({ t: Math.round(p.t0 / 1000) % 100000, host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: d.statusCode || p.status || 0, err: error || undefined, ms: Math.round(dur), kind: c.kind }); if (recent.length > 50) recent.shift(); }
   if (!c || c.kind === "other") { stats.other++; return; }
-  stats.answers++;
+  const op = c.kind === "stream" ? "web.stream" : c.kind === "action" ? "web.action" : "chat";
+  stats[op === "chat" ? "answers" : op === "web.stream" ? "streams" : "actions"] = (stats[op === "chat" ? "answers" : op === "web.stream" ? "streams" : "actions"] || 0) + 1;
   const status = d.statusCode || p.status || 0;
   const a = [
-    attr("gen_ai.operation.name", "chat"), attr("gen_ai.provider.name", c.provider), attr("trinetra.app", c.app),
-    attr("trinetra.source", "browser-extension"), attr("trinetra.match", c.kind === "answer" ? "path pattern" : "generic: streamed POST"),
+    attr("gen_ai.operation.name", op), attr("gen_ai.provider.name", c.provider), attr("trinetra.app", c.app),
+    attr("trinetra.source", "browser-extension"), attr("trinetra.match", c.kind === "answer?" ? "generic: streamed POST" : "path pattern"),
     attr("server.address", c.host), attr("http.request.method", p.method), attr("url.template", c.tmpl),
     attr("http.response.status_code", status), attr("attempt", c.attempt), attr("trinetra.billing", "web app (plan not visible to the extension)"),
     attr("ttfb_ms", p.tHead ? Math.round(p.tHead - p.t0) : -1), attr("duration_ms", Math.round(dur)),
@@ -60,7 +61,7 @@ async function finish(d, error) {
   const closedByPage = error && /ABORT/i.test(error) && p.status >= 200 && p.status < 300;
   if (closedByPage) { a.push(attr("trinetra.stream_end", "closed by the page after a " + p.status + " response")); error = null; }
   if (error) a.push(attr("error.type", error));
-  queue.push({ traceId: hex(16), spanId: hex(8), name: `chat ${c.app}`, kind: 3,
+  queue.push({ traceId: hex(16), spanId: hex(8), name: `${op === "chat" ? "chat" : op === "web.stream" ? "conversation stream" : "action"} ${c.app}`, kind: 3,
     startTimeUnixNano: String(BigInt(Math.round(p.t0 * 1e3)) * 1000n), endTimeUnixNano: String(BigInt(Math.round(d.timeStamp * 1e3)) * 1000n),
     attributes: a, status: { code: error || status >= 400 ? 2 : 1 } });
   if (queue.length > MAX_QUEUE) { stats.dropped += queue.length - MAX_QUEUE; queue = queue.slice(-MAX_QUEUE); }

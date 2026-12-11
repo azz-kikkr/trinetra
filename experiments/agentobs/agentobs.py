@@ -852,6 +852,11 @@ def summary(hours):
             print(f"   {k:<10} {n} answers, {f} failed, {r} regenerated/retried, mean answer time {s / n:.1f} s")
     else:
         print("   no browser answers received in this window (extension not loaded, or not granted access)")
+    other = c.execute("select json_extract(attrs,'$.\"trinetra.app\"'), json_extract(attrs,'$.\"gen_ai.operation.name\"'), count(*), sum(end_ns-ts_ns)/1e9 "
+                      "from record where service='trinetra-browser' and ts_ns >= ? and json_extract(attrs,'$.\"gen_ai.operation.name\"') in ('web.stream','web.action') group by 1, 2", (since,)).fetchall()
+    for app, op, n, secs in other:
+        print(f"   {app:<10} " + (f"{n} conversation streams, {secs:.0f} s active (answers inside one stream are not separable without reading content: answer count unknown)"
+                                   if op == "web.stream" else f"{n} page actions (send/retry/edit: type not visible)"))
     print("\n  TRACES")
     print(f"   {sum(1 for _, calls, _, _ in rows_out if calls)} tasks with model calls; {joined_total} spans from eBPF (OBI) joined to agent traces by W3C trace id")
     print("\n  OUTCOMES")
