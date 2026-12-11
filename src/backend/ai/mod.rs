@@ -20,6 +20,7 @@ pub mod catalog;
 pub mod detect;
 mod loopback;
 mod store;
+pub mod telemetry;
 
 use catalog::{AiService, Location};
 use detect::{Answer, Ev, Params, Segment};
@@ -169,6 +170,7 @@ pub fn init(data_dir: Option<PathBuf>) {
     if ENGINE.get().is_some() {
         return;
     }
+    let db_path = data_dir.as_ref().map(|d| d.join("ai.sqlite"));
     let (tx, rx) = sync_channel(QUEUE_FRAMES);
     let cloud = std::env::var_os("TRINETRA_AI_CLOUD_ANSWERS").is_some_and(|v| v == "1");
     if ENGINE
@@ -183,7 +185,14 @@ pub fn init(data_dir: Option<PathBuf>) {
     {
         let _ = std::thread::Builder::new().name("ai".into()).spawn(move || worker(&rx, data_dir));
         loopback::start();
+        telemetry::otlp::start(db_path, otlp_port());
     }
+}
+
+/// Port of the in-process OTLP/HTTP receiver: `TRINETRA_OTLP_PORT`, else the OTLP default 4318.
+#[must_use]
+pub fn otlp_port() -> u16 {
+    std::env::var("TRINETRA_OTLP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(4318)
 }
 
 /// Enables or disables the unvalidated answer detector on cloud AI connections.

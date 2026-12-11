@@ -5,7 +5,7 @@
 //! `TRINETRA_AI_TEST_OLLAMA=<host>:11434 [TRINETRA_AI_TEST_MODEL=<model>] cargo test --release -p sniffnet
 //! --lib --features ai ai_live -- --ignored --nocapture`
 
-#![allow(clippy::print_stdout, clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
+#![allow(clippy::doc_markdown, clippy::print_stdout, clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
 use crate::backend::Monitor;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -256,4 +256,91 @@ fn ai_live_loopback() {
     assert!(snap.stats.loopback.as_deref().is_some_and(|s| s.starts_with("capturing")), "loopback source not running");
     assert_eq!(tp, truth.len());
     assert_eq!(found.len(), truth.len());
+}
+
+/// Agent task end to end in Rust: Claude Code on a LAN Ollama model exports OpenTelemetry (protobuf) to
+/// the in-process receiver; the task is verified (baseline fails, after passes, clean copy, twice) and
+/// attributed. Needs `claude` on PATH and TRINETRA_AI_TEST_OLLAMA. Uses no cloud model.
+#[test]
+#[ignore = "runs Claude Code against a LAN Ollama"]
+fn ai_agent_task_live() {
+    use crate::backend::ai::telemetry::{Store, attrib, otlp, tasks};
+    let Ok(addr) = std::env::var("TRINETRA_AI_TEST_OLLAMA") else {
+        println!("TRINETRA_AI_TEST_OLLAMA not set; skipped");
+        return;
+    };
+    let model = std::env::var("TRINETRA_AI_TEST_MODEL").unwrap_or_else(|_| "qwen2.5-coder:1.5b".into());
+    let dir = std::env::temp_dir().join(format!("trinetra-ai-task-{}", std::process::id()));
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    std::fs::write(
+        proj.join("test_calc.py"),
+        "import unittest\nfrom calc import add, mul\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+    )
+    .unwrap();
+    let db = dir.join("ai.sqlite");
+    drop(Store::open(&db).unwrap());
+    let port = 14_332;
+    otlp::start(Some(db.clone()), port);
+    std::thread::sleep(Duration::from_millis(300));
+    let claude = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let env = vec![
+        ("ANTHROPIC_BASE_URL".into(), format!("http://{addr}")),
+        ("ANTHROPIC_AUTH_TOKEN".into(), "ollama".into()),
+        ("ANTHROPIC_API_KEY".into(), String::new()),
+        ("ANTHROPIC_MODEL".into(), model.clone()),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL".into(), model.clone()),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL".into(), model.clone()),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL".into(), model.clone()),
+        ("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.clone()),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()),
+    ];
+    let spec = tasks::TaskSpec {
+        name: "add mul() to calc.py (Rust engine live test)".into(),
+        project: "ai-live".into(),
+        argv: vec![
+            claude.into(),
+            "-p".into(),
+            "Add a function mul(a, b) to calc.py that returns a * b. Edit calc.py only.".into(),
+            "--allowedTools".into(),
+            "Read,Edit,Write".into(),
+        ],
+        cwd: Some(proj.clone()),
+        verify: Some("python -m unittest -q".into()),
+        protect: vec![],
+        timeout: Duration::from_secs(300),
+        env,
+        flush: Duration::from_secs(4),
+    };
+    let t0 = Instant::now();
+    let r = tasks::run_task(&spec, port, Some(&db)).expect("task ran");
+    println!("task {} exit {} in {:.0} s", r.id, r.exit_code, t0.elapsed().as_secs_f64());
+    if let Some(v) = &r.verification {
+        println!("baseline {:?} {:?} -> after {:?} {:?}, protected {} changed {:?}", v.baseline_exits, v.baseline_tests, v.clean_exits, v.clean_tests, v.protected_n, v.protected_changed);
+        println!("verdict: {}", v.verdict);
+    }
+    let st = otlp::snapshot();
+    println!("receiver: {} requests ({} protobuf, {} json), {} records, {} rolled up, {} rejected", st.requests, st.protobuf, st.json, st.records, st.rolled_up, st.rejected);
+    let store = Store::open(&db).unwrap();
+    let recs = store.records(r.start_ns - 1_000_000_000, Some(&r.id), 100_000).unwrap();
+    let at = attrib::attribute(&recs);
+    println!("records tagged with the task: {}", recs.len());
+    for c in &at.calls {
+        println!(
+            "call {:<22} in {:>6} out {:>5} cost {:?} ({}) billing {:?}/{} agent {} {}",
+            c.model.as_deref().unwrap_or("?"), c.inp, c.out, c.cost, c.how, c.billing, c.billing_detail, c.agent, c.answer
+        );
+    }
+    for k in &at.cost_by_kind {
+        println!("cost kind {:?}: {} calls usd {:?} unknown {} {:?}", k.billing, k.calls, k.usd, k.unknown, k.details);
+    }
+    println!("tools: {:?}", at.tools.iter().map(|t| (&t.name, t.ok)).collect::<Vec<_>>());
+    println!("ignored agent-reported cost for local model: {:?}", at.ignored_local_cost);
+    let raw: String = store.db.query_row("select coalesce(group_concat(attrs), '') from record", [], |r| r.get(0)).unwrap();
+    println!("prompt text stored: {}", raw.contains("returns a * b"));
+    assert!(!raw.contains("returns a * b"), "prompt content leaked into storage");
+    assert!(!at.calls.is_empty(), "no model calls attributed");
+    assert!(at.calls.iter().all(|c| c.billing == attrib::Billing::Local));
+    let _ = std::fs::remove_dir_all(&dir);
 }
