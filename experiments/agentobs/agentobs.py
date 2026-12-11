@@ -23,7 +23,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import otlp_pb  # noqa: E402
 DB = Path(os.environ.get("AGENTOBS_DB", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "trinetra-agentobs" / "agentobs.sqlite"))
-OTLP_PORT, PROXY_PORT, OLLAMA = int(os.environ.get("AGENTOBS_OTLP_PORT", 4318)), 11435, ("127.0.0.1", 11434)
+OTLP_PORT, PROXY_PORT = int(os.environ.get("AGENTOBS_OTLP_PORT", 4318)), 11435
+# Ollama endpoint for --claude-auth ollama and the proxy; AGENTOBS_OLLAMA=host:port selects another machine (e.g. a LAN box)
+_oh = os.environ.get("AGENTOBS_OLLAMA", "127.0.0.1:11434").rsplit(":", 1)
+OLLAMA = (_oh[0], int(_oh[1]))
 MAX_BODY, MAX_RECORDS, MAX_SAMPLES = 4 << 20, 200_000, 3600
 
 # ---------------------------------------------------------------- storage
@@ -863,22 +866,130 @@ def summary(hours):
     vs = [v.split(":")[0] for _, _, v, _ in rows_out]
     print("   " + ", ".join(f"{k}: {vs.count(k)}" for k in sorted(set(vs))) + f";  user acceptance: {sum(1 for t in tasks if t['accepted'] == 1)} accepted, "
           f"{sum(1 for t in tasks if t['accepted'] == 0)} rejected, {sum(1 for t in tasks if t['accepted'] is None)} pending")
-    print("\n  NETWORK (Trinetra's own capture, read-only; 5-minute cells; app -> AI service)")
+    network_sections(c, since)
+    print("=" * W)
+
+# ---------------------------------------------------------------- passive network view (Trinetra history + aidetect)
+AIDETECT = Path(__file__).resolve().parent.parent / "aidetect"
+PROVIDER = {"ChatGPT": "OpenAI", "OpenAI API": "OpenAI", "Claude": "Anthropic", "Anthropic API": "Anthropic", "Gemini": "Google", "Gemini API": "Google",
+            "Copilot": "Microsoft", "Perplexity": "Perplexity", "Le Chat": "Mistral", "DeepSeek": "DeepSeek", "Grok": "xAI", "Other AI API": "other"}
+BROWSERS = ("firefox", "chrome", "google chrome", "msedge", "microsoft edge", "brave", "opera", "vivaldi", "safari")
+AGENTS = ("claude code", "codex", "aider", "cursor", "gemini", "copilot")
+
+def ai_catalog():
+    import tomllib
+    try:
+        return tomllib.loads((AIDETECT / "ai_catalog.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"host": [], "local": []}
+
+def ai_service_for(name, cat):
+    """AI service for a Trinetra service label or host name, by the catalogue (suffix match) or Trinetra's own service names."""
+    n = (name or "").lower().strip(".")
+    best = None
+    for r in cat["host"]:
+        for d in r["domains"]:
+            if (n == d or n.endswith("." + d)) and (best is None or len(d) > best[1]):
+                best = (r["service"], len(d))
+    if best:
+        return best[0]
+    for svc in ("ChatGPT", "Claude", "Gemini", "Copilot", "Perplexity"):
+        if n == svc.lower():
+            return svc
+    return None
+
+def app_kind(app):
+    a = (app or "").lower()
+    return "browser" if a.startswith(BROWSERS) else "agent/CLI" if a.startswith(AGENTS) else "desktop app"
+
+def aidetect_runs(since_ns, max_runs=20, max_dets=10000):
+    """Detections from the passive sensor's runs (bounded), with their run's capture health."""
+    root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "trinetra-agentobs" / "aidetect"
+    out, health = [], []
+    runs = sorted((d for d in root.glob("*") if (d / "detections.jsonl").exists()), key=lambda d: d.stat().st_mtime)[-max_runs:] if root.exists() else []
+    for d in runs:
+        try:
+            st = json.loads((d / "stats.json").read_text()) if (d / "stats.json").exists() else {}
+        except ValueError:
+            st = {}
+        n = 0
+        for line in open(d / "detections.jsonl", encoding="utf-8"):
+            x = json.loads(line)
+            if x["start_us"] * 1000 >= since_ns and len(out) < max_dets:
+                x["run"] = d.name; out.append(x); n += 1
+        if n:
+            health.append((d.name, st))
+    return out, health
+
+def network_sections(c, since):
+    import attrib
+    cat = ai_catalog()
+    print("\n  AI APPLICATIONS AND PROVIDERS (Trinetra's own network capture, read-only; 5-minute cells)")
     h = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "app.trinetra.desktop" / "history.sqlite"
     try:
         with closing(sqlite3.connect(f"file:{h}?mode=ro", uri=True, timeout=5)) as hc:
-            rows = hc.execute("select a, b, sum(bytes_in), sum(bytes_out), max(observed) from cells where kind='as' and start >= ? and "
-                              "(b like '%ChatGPT%' or b like '%Claude%' or b like '%Gemini%' or b like '%OpenAI%' or b like '%Anthropic%' or b like '%Copilot%') "
-                              "group by a, b order by 3+4 desc limit 12", (since // 10**9,)).fetchall()
+            rows = hc.execute("select a, b, sum(bytes_in), sum(bytes_out), max(observed), min(start), max(start) from cells where kind='as' and start >= ? "
+                              "group by a, b limit 20000", (since // 10**9,)).fetchall()
         agg = {}
-        for a_, b_, bi, bo, ob in rows:
-            b_ = re.sub(r"^[0-9a-f-]{36}\.frame\.", "*.frame.", b_)
-            e = agg.setdefault((a_, b_), [0, 0, 0]); e[0] += bi; e[1] += bo; e[2] = max(e[2], ob)
-        for (a_, b_), (bi, bo, ob) in agg.items():
-            print(f"   {a_:<28} -> {b_:<14} down {bi / 2**20:7.1f} MiB  up {bo / 2**20:6.1f} MiB  [{'seen in the connection' if ob else 'inferred'}]")
+        for a_, b_, bi, bo, ob, t0, t1 in rows:
+            svc = ai_service_for(b_, cat)
+            if not svc:
+                continue
+            e = agg.setdefault((a_, svc), [0, 0, 0, t0, t1]); e[0] += bi; e[1] += bo; e[2] = max(e[2], ob); e[3] = min(e[3], t0); e[4] = max(e[4], t1)
+        if not agg:
+            print("   no traffic to catalogued AI services in this window")
+        for (a_, svc), (bi, bo, ob, t0, t1) in sorted(agg.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:16]:
+            print(f"   {app_kind(a_):<11} {a_:<22} -> {svc:<13} ({PROVIDER.get(svc, '?'):<9}) down {bi / 2**20:7.1f} MiB up {bo / 2**20:6.1f} MiB  "
+                  f"{time.strftime('%H:%M', time.localtime(t0))}-{time.strftime('%H:%M', time.localtime(t1 + 300))}  [service name {'seen in the connection' if ob else 'inferred'}]")
+        print("   (traffic volume per app and service is observed; it says nothing about answers, tokens or cost)")
     except sqlite3.Error as e:
         print(f"   Trinetra history unavailable: {e}")
-    print("=" * W)
+
+    dets, health = aidetect_runs(since)
+    print("\n  PASSIVE AI ACTIVITY (aidetect sensor: packet timing only; no content, no extension, no TLS interception)")
+    if not dets:
+        print("   no sensor runs in this window"); return
+    # native telemetry in the same window, for corroboration (and so nothing is counted twice)
+    t0 = min(x["start_us"] for x in dets) * 1000 - 5 * 10**9
+    recs = [dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"], parent=r["parent_id"],
+                 status=r["status"], a=json.loads(r["attrs"] or "{}")) for r in c.execute("select * from record where ts_ns >= ? limit 200000", (t0,))]
+    native = attrib.model_calls(recs)
+    def compatible(x, n):
+        b = n["billing"][0]
+        k = x.get("ai_kind")
+        if k == "local":
+            return b == "local"
+        if k == "web":
+            return b == "web" and (x.get("service") or "").lower() in (n["model"] or "").lower()
+        return b in ("charged", "subscription", "unknown")
+    used = set()
+    groups = {}
+    for x in sorted(dets, key=lambda x: x["start_us"]):
+        m = next((i for i, n in enumerate(native) if i not in used and abs(n["ts"] / 1000 - x["start_us"]) <= 2e6 and compatible(x, n)), None)
+        if m is not None:
+            used.add(m)
+        where = "this machine" if "this machine" in (x.get("service") or "") else "other host (LAN)" if "other host" in (x.get("service") or "") else "cloud"
+        g = groups.setdefault((x.get("service"), x.get("process"), where), dict(n=0, corr=0, inp=0, out=0, cost=0.0, cost_known=0, ttfb=[], dur=[], kinds=set()))
+        g["n"] += 1; g["ttfb"].append(x["ttfb_ms"]); g["dur"].append(x["duration_ms"]); g["kinds"].add(x["kind"])
+        if m is not None:
+            n = native[m]; g["corr"] += 1; g["inp"] += n["inp"]; g["out"] += n["out"]
+            if n["cost"] is not None:
+                g["cost"] += n["cost"]; g["cost_known"] += 1
+    med = lambda v: sorted(v)[len(v) // 2]
+    print(f"   {'service':<24} {'process':<16} {'where':<17} {'answers':>7}  {'corroborated':>12}  TTFB/duration median (inferred)  tokens / cost")
+    for (svc, proc, where), g in sorted(groups.items(), key=lambda kv: -kv[1]["n"]):
+        tok = (f"{g['inp']:,} in / {g['out']:,} out observed for {g['corr']}" if g["corr"] else "unknown")
+        cost = (f"; ${g['cost']:.4f} for {g['cost_known']}" if g["cost_known"] else "")
+        unk = g["n"] - g["corr"]
+        print(f"   {svc or '?':<24} {(proc or '?')[:16]:<16} {where:<17} {g['n']:>7}  {g['corr']:>12}  {med(g['ttfb']) / 1e3:6.2f} s / {med(g['dur']) / 1e3:6.1f} s"
+              f"                  {tok}{cost}" + (f"; {unk} network-only: tokens, model, cost unknown" if unk and g['corr'] else ""))
+    print(f"   corroborated = a native telemetry model call (agent span, proxy, extension) starts within 2 s; its observed tokens and cost are used once,")
+    print(f"   from the native record. Answer counts, TTFB and durations of network-only detections are inferred from packet timing.")
+    for name, st in health:
+        caps = {k: st.get(k) for k in ("events_dropped_cap", "flows_refused_cap", "queue_drops") if st.get(k)}
+        print(f"   sensor run {name}: {st.get('seconds', 0) / 60:.0f} min, {st.get('cpu_pct_one_core', float('nan')):.2f}% of one core, peak {st.get('peak_rss_mb', float('nan')):.0f} MB, "
+              f"{st.get('packets', 0):,} packets; " + (f"LIMITS HIT {caps}" if caps else "no drops, no limits hit") +
+              f"; connections without a host name {st.get('flows_without_host', '?')} (opened before the sensor started)")
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

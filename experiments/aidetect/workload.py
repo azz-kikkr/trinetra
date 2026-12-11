@@ -4,7 +4,19 @@ Answers: streamed /api/chat and non-streamed /api/generate. Negatives on the sam
 version and model-info calls (AI service traffic that is not an answer). Prompts are synthetic.
 Writes one JSON line per request to --out: {target, kind, label, start_us, first_us, end_us, bytes}.
 """
-import argparse, http.client, json, random, time
+import argparse, ctypes, http.client, json, random, sys, time
+
+def free_gb():
+    """Free physical memory in GB (Windows: GlobalMemoryStatusEx; elsewhere /proc/meminfo); None if unknown."""
+    try:
+        if sys.platform == "win32":
+            class M(ctypes.Structure):
+                _fields_ = [("len", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in ("tp", "ap", "tf", "af", "tv", "av", "ae")]
+            m = M(); m.len = ctypes.sizeof(M)
+            return m.ap / 2**30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+        return int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvailable")).split()[1]) / 2**20
+    except (OSError, StopIteration, AttributeError):
+        return None
 
 PROMPTS = ["Count from 1 to {n} separated by spaces.", "List {n} fruits, one per line.", "Write {n} short words that rhyme with cat.",
            "Give {n} prime numbers.", "Name {n} colours."]
@@ -34,7 +46,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1"); ap.add_argument("--port", type=int, default=11434)
     ap.add_argument("--model", required=True); ap.add_argument("--answers", type=int, default=8); ap.add_argument("--negatives", type=int, default=8)
     ap.add_argument("--out", required=True); ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--min-free-gb", type=float, default=3.0, help="refuse to start below this much free physical memory")
     a = ap.parse_args()
+    free = free_gb()
+    if free is not None and free < a.min_free_gb:
+        sys.exit(f"workload: only {free:.1f} GB free physical memory (< {a.min_free_gb} GB); not starting")
     random.seed(a.seed)
     jobs = [("answer", "streamed")] * (a.answers - a.answers // 3) + [("answer", "non-streamed")] * (a.answers // 3) + [("non-answer", "api")] * a.negatives
     random.shuffle(jobs)

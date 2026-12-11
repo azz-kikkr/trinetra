@@ -14,8 +14,10 @@ from pathlib import Path
 def load_jsonl(p):
     return [json.loads(l) for l in open(p, encoding="utf-8")] if Path(p).exists() else []
 
-def svc_class(service):
+def svc_class(service, process=None):
     s = (service or "").lower()
+    if "ollama" in s and (process or "").lower().startswith(("claude", "node")):
+        return "agent -> local model"  # the agent's own model calls (local or LAN engine)
     return "ollama-local" if "ollama (this machine)" in s else "ollama-remote" if "ollama (other host)" in s else s
 
 def ground_truth(run, t0, t1):
@@ -41,7 +43,7 @@ def ground_truth(run, t0, t1):
         if "llm_request" in name:
             a = json.loads(attrs or "{}")
             ttft = a.get("ttft_ms")
-            gt.append(dict(src="claude-code span", cls="ollama-local", label="agent model call", start=ts // 1000,
+            gt.append(dict(src="claude-code span", cls="agent -> local model", label="agent model call", start=ts // 1000,
                            first=ts // 1000 + int(float(ttft) * 1000) if ttft else None, end=te // 1000))
     return gt
 
@@ -55,7 +57,7 @@ def main():
     t0, t1 = min(ev_t), max(ev_t)
     dets = load_jsonl(run / "detections.jsonl")
     gt = ground_truth(run, t0, t1)
-    classes = sorted({g["cls"] for g in gt} | {svc_class(d["service"]) for d in dets})
+    classes = sorted({g["cls"] for g in gt} | {svc_class(d["service"], d.get("process")) for d in dets})
     if a.classes:
         classes = a.classes.split(",")
     total = dict(tp=0, fp=0, fn=0)
@@ -64,7 +66,7 @@ def main():
     unmatched = []
     for cls in classes:
         g = sorted([x for x in gt if x["cls"] == cls], key=lambda x: x["start"])
-        d = sorted([x for x in dets if svc_class(x["service"]) == cls], key=lambda x: x["start_us"])
+        d = sorted([x for x in dets if svc_class(x["service"], x.get("process")) == cls], key=lambda x: x["start_us"])
         used, pairs = set(), []
         for x in d:
             best = min((abs(x["start_us"] - y["start"]), i) for i, y in enumerate(g) if i not in used) if len(used) < len(g) else None

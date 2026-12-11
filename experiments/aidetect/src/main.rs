@@ -34,10 +34,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Most packet events written per run (bounded file; ~30 bytes each).
-const MAX_EVENTS: u64 = 4_000_000;
-/// Most flows tracked per run.
-const MAX_FLOWS: usize = 200_000;
+/// Most packet events written per run (bounded file: ~30 bytes each, about 30 MB).
+const MAX_EVENTS: u64 = 1_000_000;
+/// Most connections held in memory; idle ones are moved to flows_closed.jsonl (bounded too).
+const MAX_FLOWS: usize = 20_000;
+/// A connection idle this long is closed out of memory.
+const FLOW_IDLE_US: i64 = 120_000_000;
+/// Most closed connections written per run.
+const MAX_CLOSED: u64 = 200_000;
+/// Most host-name entries remembered (IP -> name).
+const MAX_HOSTS: usize = 50_000;
 /// Snapshot length: enough for a ClientHello / QUIC Initial; payload is discarded after decoding.
 const SNAPLEN: i32 = 2048;
 
@@ -120,6 +126,9 @@ struct State {
     services: Services,
     local_ips: HashSet<IpAddr>,
     all_flows: bool,
+    closed: BufWriter<File>,
+    closed_written: u64,
+    flows_refused: u64,
 }
 
 impl State {
@@ -280,7 +289,9 @@ fn process_packet(st: &mut State, procs: &mut Procs, p: &Pkt) {
                 let q = q.trim_end_matches('.').to_lowercase();
                 for a in &dns.answers {
                     if let Ok(ip) = a.data.parse::<IpAddr>() {
-                        st.by_ip_host.insert(ip, (q.clone(), "DNS answer"));
+                        if st.by_ip_host.len() < MAX_HOSTS || st.by_ip_host.contains_key(&ip) {
+                            st.by_ip_host.insert(ip, (q.clone(), "DNS answer"));
+                        }
                     }
                 }
             }
@@ -298,6 +309,7 @@ fn process_packet(st: &mut State, procs: &mut Procs, p: &Pkt) {
     let new = !st.flows.contains_key(&key);
     if new {
         if st.flows.len() >= MAX_FLOWS {
+            st.flows_refused += 1;
             return;
         }
         st.next_id += 1;
@@ -348,7 +360,9 @@ fn process_packet(st: &mut State, procs: &mut Procs, p: &Pkt) {
         }
         if let Some(sni) = h.sni.clone() {
             let sni = sni.to_lowercase();
-            st.by_ip_host.insert(remote.ip(), (sni.clone(), "SNI (other connection)"));
+            if st.by_ip_host.len() < MAX_HOSTS || st.by_ip_host.contains_key(&remote.ip()) {
+                st.by_ip_host.insert(remote.ip(), (sni.clone(), "SNI (other connection)"));
+            }
             st.set_host(key, sni, "SNI");
         }
     }
@@ -400,8 +414,19 @@ fn self_usage() -> (f64, u64) {
 }
 
 /// Writes the connection list atomically (temp file + rename), so a run that is killed keeps it.
-fn write_flows(st: &mut State, out: &Path, all_flows: bool) -> Result<(), String> {
+fn write_flows(st: &mut State, out: &Path, all_flows: bool, now_us: i64) -> Result<(), String> {
     st.events.flush().map_err(|e| e.to_string())?;
+    // close idle connections out of memory
+    let idle: Vec<Key> = st.flows.iter().filter(|(_, f)| now_us - f.last_us > FLOW_IDLE_US).map(|(k, _)| *k).collect();
+    for k in idle {
+        if let Some(f) = st.flows.remove(&k) {
+            if (all_flows || f.ai_kind.is_some()) && st.closed_written < MAX_CLOSED {
+                writeln!(st.closed, "{}", serde_json::to_string(&f).unwrap()).map_err(|e| e.to_string())?;
+                st.closed_written += 1;
+            }
+        }
+    }
+    st.closed.flush().map_err(|e| e.to_string())?;
     let tmp = out.join("flows.jsonl.tmp");
     let mut fw = BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
     for f in st.flows.values() {
@@ -437,6 +462,9 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
         services,
         local_ips,
         all_flows,
+        closed: BufWriter::new(File::create(out.join("flows_closed.jsonl")).map_err(|e| e.to_string())?),
+        closed_written: 0,
+        flows_refused: 0,
     };
     let cache = os_dns_cache();
     for (ip, name) in cache {
@@ -479,7 +507,8 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
         }
         if last_save.elapsed() > Duration::from_secs(30) {
             last_save = Instant::now();
-            write_flows(&mut st, out, all_flows)?;
+            let now_us = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
+            write_flows(&mut st, out, all_flows, now_us)?;
         }
         if last_beat.elapsed() > Duration::from_secs(5) {
             last_beat = Instant::now();
@@ -512,13 +541,15 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
     if stuck > 0 {
         cstats.lock().unwrap().push(format!("{stuck} capture thread(s) did not stop within 3 s; their pcap counters are missing"));
     }
-    write_flows(&mut st, out, all_flows)?;
+    write_flows(&mut st, out, all_flows, i64::MIN / 2)?;  // final: keep everything in flows.jsonl
     let (cpu1, peak) = self_usage();
     let wall = t0.elapsed().as_secs_f64();
     let stats = serde_json::json!({
         "seconds": wall, "packets": pkts, "flows": st.flows.len(), "ai_flows": st.flows.values().filter(|f| f.ai_kind.is_some()).count(),
         "flows_without_host": st.flows.values().filter(|f| f.host.is_none() && !f.loopback).count(),
-        "events_written": st.events_written, "events_dropped_cap": st.events_dropped, "queue_drops": qdrops.load(Ordering::Relaxed),
+        "events_written": st.events_written, "events_dropped_cap": st.events_dropped,
+        "flows_closed_to_disk": st.closed_written, "flows_refused_cap": st.flows_refused,
+        "limits": {"max_events": MAX_EVENTS, "max_flows_in_memory": MAX_FLOWS, "flow_idle_s": FLOW_IDLE_US / 1_000_000, "max_closed": MAX_CLOSED, "max_hosts": MAX_HOSTS, "queue_packets": 65_536, "snaplen": SNAPLEN}, "queue_drops": qdrops.load(Ordering::Relaxed),
         "capture": *cstats.lock().unwrap(), "cpu_s": cpu1 - cpu0, "cpu_pct_one_core": 100.0 * (cpu1 - cpu0) / wall, "peak_rss_mb": peak as f64 / 1048576.0,
         "loopback": lo.is_some(), "os_dns_cache_entries": dns_cache_entries,
     });

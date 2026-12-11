@@ -82,8 +82,10 @@ struct Ev {
 }
 
 pub fn run(dir: &Path, p: &Params, shape_only: bool) -> Result<(), String> {
+    let closed = File::open(dir.join("flows_closed.jsonl")).ok().map(BufReader::new);
     let flows: HashMap<u64, serde_json::Value> = BufReader::new(File::open(dir.join("flows.jsonl")).map_err(|e| e.to_string())?)
         .lines()
+        .chain(closed.into_iter().flat_map(BufRead::lines))
         .map_while(Result::ok)
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(&l).ok())
         .filter_map(|v| Some((v["id"].as_u64()?, v)))
