@@ -399,6 +399,21 @@ fn self_usage() -> (f64, u64) {
         .unwrap_or((f64::NAN, 0))
 }
 
+/// Writes the connection list atomically (temp file + rename), so a run that is killed keeps it.
+fn write_flows(st: &mut State, out: &Path, all_flows: bool) -> Result<(), String> {
+    st.events.flush().map_err(|e| e.to_string())?;
+    let tmp = out.join("flows.jsonl.tmp");
+    let mut fw = BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
+    for f in st.flows.values() {
+        if all_flows || f.ai_kind.is_some() {
+            writeln!(fw, "{}", serde_json::to_string(f).unwrap()).map_err(|e| e.to_string())?;
+        }
+    }
+    fw.flush().map_err(|e| e.to_string())?;
+    drop(fw);
+    std::fs::rename(&tmp, out.join("flows.jsonl")).map_err(|e| e.to_string())
+}
+
 fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let local_ip = default_local_ip().ok_or("no default route")?;
@@ -452,6 +467,7 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
     let mut pkts = 0u64;
     let mut last_dns = Instant::now();
     let mut last_beat = Instant::now();
+    let mut last_save = Instant::now();
     while t0.elapsed() < Duration::from_secs(seconds) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(p) => {
@@ -460,6 +476,10 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if last_save.elapsed() > Duration::from_secs(30) {
+            last_save = Instant::now();
+            write_flows(&mut st, out, all_flows)?;
         }
         if last_beat.elapsed() > Duration::from_secs(5) {
             last_beat = Instant::now();
@@ -492,15 +512,9 @@ fn capture(seconds: u64, out: &Path, all_flows: bool) -> Result<(), String> {
     if stuck > 0 {
         cstats.lock().unwrap().push(format!("{stuck} capture thread(s) did not stop within 3 s; their pcap counters are missing"));
     }
-    st.events.flush().map_err(|e| e.to_string())?;
+    write_flows(&mut st, out, all_flows)?;
     let (cpu1, peak) = self_usage();
     let wall = t0.elapsed().as_secs_f64();
-    let mut fw = BufWriter::new(File::create(out.join("flows.jsonl")).map_err(|e| e.to_string())?);
-    for f in st.flows.values() {
-        if all_flows || f.ai_kind.is_some() {
-            writeln!(fw, "{}", serde_json::to_string(f).unwrap()).map_err(|e| e.to_string())?;
-        }
-    }
     let stats = serde_json::json!({
         "seconds": wall, "packets": pkts, "flows": st.flows.len(), "ai_flows": st.flows.values().filter(|f| f.ai_kind.is_some()).count(),
         "flows_without_host": st.flows.values().filter(|f| f.host.is_none() && !f.loopback).count(),
