@@ -1,0 +1,157 @@
+"""Cost attribution for one task: per answer, per agent/subagent, retries, and tool calls.
+
+Reported cost (the agent's own cost_usd) is used as is. Where an agent reports tokens but no cost
+(Codex), cost is ESTIMATED from prices.json and labelled so. Local models (Ollama) cost $0 in API terms.
+Structure comes from span parent ids (observed). Placing parentless events inside a span by time, and
+charging a model call to the tool results it consumed, are inferences and are labelled as such.
+"""
+import json
+from pathlib import Path
+
+PRICES = json.loads((Path(__file__).with_name("prices.json")).read_text(encoding="utf-8"))["models"]
+SUBAGENT_TOOLS = {"Agent", "Task"}
+
+def estimate(model, inp, cached, out):
+    """USD for one call from the price table, or None if the model isn't in it. inp includes cached tokens."""
+    p = PRICES.get(model or "")
+    if not p:
+        return None
+    tier = p["long"] if inp > p["long_context_over_input_tokens"] else p["short"]
+    return ((inp - cached) * tier["input"] + cached * tier["cached_input"] + out * tier["output"]) / 1e6
+
+def local_model(a):
+    """Claude Code pointed at a non-Anthropic endpoint (e.g. Ollama) with a non-Claude model."""
+    return str(a.get("anthropic.custom_base_url")).lower() == "true" and not str(a.get("model", "")).startswith("claude")
+
+def num(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+def model_calls(recs):
+    """[{ts, te, model, in, out, cached, cost, how, attempt, ok, span, parent, svc, qs, prompt}] — one per model call."""
+    A = lambda r: r["a"]
+    spans_llm = [r for r in recs if r["kind"] == "span" and r["name"] == "claude_code.llm_request"]
+    calls = []
+    for r in recs:
+        a, n = A(r), r["name"] or ""
+        c = None
+        if n == "claude_code.llm_request" or (n in ("api_request", "claude_code.api_request") and r["service"] != "codex_exec" and not spans_llm):
+            dur = float(a.get("duration_ms") or 0) * 1e6
+            ts, te = (r["ts"], r["te"]) if r["te"] else (r["ts"] - dur, r["ts"])
+            usd = a.get("cost_usd")
+            how = "reported" if usd is not None else "unknown"
+            if local_model(a):  # the agent prices a local model as if it were a cloud model: not a real cost
+                how, usd = f"local ($0 API; agent-reported ${float(usd or 0):.5f} ignored)", 0.0
+            c = dict(ts=ts, te=te, model=a.get("model"), inp=num(a.get("input_tokens")), out=num(a.get("output_tokens")),
+                     cached=num(a.get("cache_read_tokens")), cost=float(usd) if usd is not None else None,
+                     how=how, attempt=num(a.get("attempt")) or 1,
+                     ok=str(a.get("success", "true")).lower() != "false", qs=a.get("query_source") or a.get("query_source_safe"))
+        elif n == "codex.sse_event" and a.get("event.kind") == "response.completed":
+            inp, cached, out = num(a.get("input_token_count")), num(a.get("cached_token_count")), num(a.get("output_token_count"))
+            est = estimate(a.get("model"), inp, cached, out)
+            c = dict(ts=r["ts"], te=r["ts"], model=a.get("model"), inp=inp, out=out, cached=cached, cost=est,
+                     how="ESTIMATED" if est is not None else "unknown (model not in prices.json)", attempt=1, ok=True, qs=None)
+        elif n.startswith("chat ") and r["service"] == "ollama-proxy":
+            c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.response.model"), inp=num(a.get("gen_ai.usage.input_tokens")),
+                     out=num(a.get("gen_ai.usage.output_tokens")), cached=0, cost=0.0, how="local ($0 API)", attempt=1,
+                     ok='"code": 2' not in (r["status"] or ""), qs=None)
+        if c:
+            c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id"))
+            calls.append(c)
+    return calls
+
+def attribute(recs):
+    spans = {r["span"]: r for r in recs if r["kind"] == "span" and r["span"]}
+    svc_spans = {}
+    for r in spans.values():
+        if r["te"]:
+            svc_spans.setdefault(r["service"], []).append(r)
+    calls = model_calls(recs)
+    inferred_parent = 0
+    for c in calls:  # parentless (Codex events): innermost span of the same service containing the call end (inferred)
+        if not c["parent"] and not c["span"]:
+            cont = [s for s in svc_spans.get(c["svc"], []) if s["ts"] <= c["te"] <= s["te"] and s["name"] in ("codex.sampling", "run_sampling_request", "run_turn", "session_task.turn")]
+            if cont:
+                c["parent"] = min(cont, key=lambda s: s["te"] - s["ts"])["span"]; inferred_parent += 1
+
+    def ancestors(sid):
+        out, seen = [], set()
+        while sid and sid in spans and sid not in seen and len(out) < 32:
+            seen.add(sid); out.append(spans[sid]); sid = spans[sid]["parent"]
+        return out
+
+    turns = sorted((s for s in spans.values() if s["name"] in ("claude_code.interaction", "session_task.turn")), key=lambda s: s["ts"])
+    turn_no = {s["span"]: i + 1 for i, s in enumerate(turns)}
+    for c in calls:
+        anc = ancestors(c["parent"])
+        sub = [s for s in anc if s["name"] == "claude_code.tool" and s["a"].get("tool_name") in SUBAGENT_TOOLS]
+        if sub:
+            c["agent"] = "subagent " + str(sub[0]["a"].get("tool_use_id") or sub[0]["span"])[-6:]
+        elif c["qs"] and str(c["qs"]).startswith("agent"):
+            c["agent"] = f"subagent ({c['qs']})"
+        else:
+            c["agent"] = "main"
+        t = next((s for s in anc if s["span"] in turn_no), None)
+        c["answer"] = f"answer {turn_no[t['span']]}" if t else (f"prompt {str(c['prompt'])[:8]}" if c["prompt"] else "task")
+
+    # tool calls whose results a model call consumed: tools that finished between the same agent's previous call and this one
+    tools = []
+    for r in recs:
+        if r["kind"] == "event" and r["name"] and r["name"].endswith("tool_result") and r["ts"]:
+            a = r["a"]; d = float(a.get("duration_ms") or 0) * 1e6
+            tools.append(dict(ts=r["ts"] - d, te=r["ts"], name=a.get("tool_name") or a.get("tool.name") or "?",
+                              ok=str(a.get("success", a.get("tool.success", "true"))).lower() == "true"))
+    by_agent = {}
+    for c in sorted(calls, key=lambda c: c["ts"]):
+        prev = by_agent.get(c["agent"])
+        c["after_tools"] = [t["name"] for t in tools if (prev is None or t["te"] >= prev["te"]) and t["te"] <= c["ts"] + 5e8
+                            and (prev is not None or t["te"] >= c["ts"] - 3e10)]
+        by_agent[c["agent"]] = c
+    return calls, tools, inferred_parent, turns
+
+def summarize(recs, out=print):
+    calls, tools, inferred_parent, turns = attribute(recs)
+    if not calls:
+        out("   no model calls"); return
+    known = [c for c in calls if c["cost"] is not None]
+    hows = sorted({c["how"].split(";")[0] + (")" if ";" in c["how"] else "") for c in calls})
+    ign = sum(float(c["how"].split("$")[-1].split()[0]) for c in calls if "ignored" in c["how"])
+    if ign:
+        out(f"   note: the agent reported ${ign:.5f} for calls to a local model; that is its own price table applied to a non-Claude model, not a cost (ignored)")
+    total = sum(c["cost"] for c in known)
+    out(f"   {len(calls)} model calls, total ${total:.5f} ({', '.join(hows)})" + (f"; {len(calls) - len(known)} calls with unknown cost not included" if len(known) < len(calls) else ""))
+    def group(key, label):
+        g = {}
+        for c in calls:
+            k = key(c); e = g.setdefault(k, [0, 0.0, 0, 0, 0])
+            e[0] += 1; e[1] += c["cost"] or 0; e[2] += c["inp"]; e[3] += c["out"]; e[4] += c["cached"]
+        out(f"   by {label}:")
+        for k, (n, usd, i, o, ca) in sorted(g.items(), key=lambda x: -x[1][1])[:10]:
+            out(f"     {str(k):<34} {n:>3} calls  ${usd:.5f}  in={i:,} (cached {ca:,}) out={o:,}")
+    group(lambda c: c["answer"], "answer (turn / interaction)")
+    group(lambda c: c["agent"], "agent")
+    group(lambda c: c["model"], "model")
+    retry = [c for c in calls if c["attempt"] > 1 or not c["ok"]]
+    errs = [r for r in recs if r["name"] in ("api_error", "claude_code.api_error")]
+    inj = [r for r in recs if r["name"] == "fault.injected"]
+    out(f"   retries: {len(retry)} successful calls needed attempt > 1 (attempts {[c['attempt'] for c in retry]}), ${sum(c['cost'] or 0 for c in retry):.5f} on retried calls; "
+        f"{len(errs)} failed attempts reported by the agent (api_error, no tokens billed)" + (f"; {len(inj)} failures injected (ground truth)" if inj else ""))
+    tg = {}
+    for c in calls:
+        names = c["after_tools"] or ["(no tool result: first call or pure reasoning)"]
+        for nm in names:
+            e = tg.setdefault(nm, [0, 0.0]); e[0] += 1; e[1] += (c["cost"] or 0) / len(names)
+    out("   by tool result consumed (inferred: a call is charged to the tool results that finished since that agent's previous call; split evenly):")
+    for k, (n, usd) in sorted(tg.items(), key=lambda x: -x[1][1])[:10]:
+        out(f"     {k:<50} {n:>3} calls  ${usd:.5f}")
+    if inferred_parent:
+        out(f"   ({inferred_parent} parentless model events placed in their enclosing span by time: inferred)")
+    for s in turns:  # Codex reports per-turn totals: cross-check the sum of per-call tokens
+        a = s["a"]
+        if "codex.turn.token_usage.input_tokens" in a:
+            ti, tc, to = num(a["codex.turn.token_usage.input_tokens"]), num(a["codex.turn.token_usage.cached_input_tokens"]), num(a["codex.turn.token_usage.output_tokens"])
+            mine = [c for c in calls if s["ts"] <= c["te"] <= s["te"] and c["svc"] == s["service"]]
+            out(f"   cross-check turn: Codex turn totals in={ti:,} cached={tc:,} out={to:,} -> est ${estimate(a.get('model'), ti, tc, to) or 0:.5f}; "
+                f"sum of its calls in={sum(c['inp'] for c in mine):,} out={sum(c['out'] for c in mine):,}")

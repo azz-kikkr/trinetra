@@ -1,0 +1,17 @@
+{
+  "_note": "USD per 1M tokens, standard tier. Used only for models whose telemetry reports tokens but no cost; results are labelled ESTIMATED. Edit freely; an unknown model stays 'unknown'.",
+  "models": {
+    "gpt-6.2-sol": {
+      "source": "https://developers.openai.com/api/docs/pricing.md (read 2026-12-10)",
+      "long_context_over_input_tokens": 272000,
+      "short": {"input": 2.00, "cached_input": 0.10, "output": 10.00},
+      "long": {"input": 4.00, "cached_input": 0.20, "output": 15.00}
+    },
+    "gpt-6.2-astra": {
+      "source": "https://developers.openai.com/api/docs/pricing.md (read 2026-12-10)",
+      "long_context_over_input_tokens": 272000,
+      "short": {"input": 8.00, "cached_input": 0.40, "output": 40.00},
+      "long": {"input": 16.00, "cached_input": 0.80, "output": 60.00}
+    }
+  }
+}

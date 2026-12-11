@@ -1,0 +1,1 @@
+{"mcpServers":{"invoice":{"command":"python","args":["demo/mcp_invoice.py"]}}}

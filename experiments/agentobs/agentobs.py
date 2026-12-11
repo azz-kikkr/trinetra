@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import otlp_pb  # noqa: E402
 DB = Path(os.environ.get("AGENTOBS_DB", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "trinetra-agentobs" / "agentobs.sqlite"))
-OTLP_PORT, PROXY_PORT, OLLAMA = 4318, 11435, ("127.0.0.1", 11434)
+OTLP_PORT, PROXY_PORT, OLLAMA = int(os.environ.get("AGENTOBS_OTLP_PORT", 4318)), 11435, ("127.0.0.1", 11434)
 MAX_BODY, MAX_RECORDS, MAX_SAMPLES = 4 << 20, 200_000, 3600
 
 # ---------------------------------------------------------------- storage
@@ -40,6 +40,8 @@ create table if not exists span_rollup(task_id text, service text, name text, mi
 create table if not exists sample(task_id text, ts_ns integer, nprocs integer, cpu_s real, rss integer);
 create table if not exists conn(task_id text, pid integer, exe text, remote text, state text,
   first_ns integer, last_ns integer, seen integer, primary key(task_id, pid, remote));
+create table if not exists gpu(task_id text, ts_ns integer, dev text, util integer, mem_used integer, mem_total integer,
+  power_mw integer, tree_sm integer, tree_on_gpu integer, tree_mem integer);
 """
 _lock = threading.Lock()
 
@@ -47,11 +49,16 @@ def db():
     DB.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(DB, timeout=10, check_same_thread=False)
     c.executescript(SCHEMA)
+    if "verify_detail" not in {r[1] for r in c.execute("pragma table_info(task)")}:
+        c.execute("alter table task add column verify_detail text")
     return c
 
 # ---------------------------------------------------------------- OTLP JSON decoding + redaction
-REDACT = re.compile(r"(prompt|content|message|output|result|tool_parameters|tool_input|input\.value|output\.value|arguments|command|body|text|query|stdin|stdout|stderr|diff|file_path|cwd)", re.I)
-KEEP = re.compile(r"(_length|_count|\.id$|_id$|tokens|\.name$|_name$|role)", re.I)
+REDACT = re.compile(r"(prompt|content|message|output|result|response|completion|instruction|tool_parameters|tool_input|input\.value|"
+                    r"output\.value|arguments|command|body|text|query|stdin|stdout|stderr|diff|file_path|cwd|url\.full|url\.query|"
+                    r"http\.url|db\.statement|db\.query|header|cookie|authorization|token$|secret|password|api_key)", re.I)
+KEEP = re.compile(r"(_length|_count|_bytes|\.id$|_id$|_tokens$|input_tokens|output_tokens|\.name$|_name$|role|query_source|"
+                  r"finish_reason|stop_reason|\.model$|status_code)", re.I)
 IDENTITY = re.compile(r"(user\.email|user\.account_uuid|user\.id|organization\.id|account|email|host\.name|terminal\.type)", re.I)
 
 def value(v):
@@ -71,13 +78,18 @@ def value(v):
 def attrs(lst):
     return {a["key"]: value(a.get("value", {})) for a in lst or []}
 
-def scrub(d, capture):
+def scrub(d, capture, prefix=""):
     out = {}
     for k, v in d.items():
-        if IDENTITY.search(k):
+        full = prefix + k
+        if IDENTITY.search(full):
             out[k] = "h:" + hashlib.sha256(str(v).encode()).hexdigest()[:10]  # linkable, not readable
-        elif not capture and REDACT.search(k) and not KEEP.search(k) and isinstance(v, (str, dict, list)):
+        elif not capture and REDACT.search(full) and not KEEP.search(k) and isinstance(v, (str, dict, list)):
             out[k] = f"[redacted {len(json.dumps(v))} chars]"
+        elif isinstance(v, dict):
+            out[k] = scrub(v, capture, full + ".")  # nested kvlists are checked key by key, not trusted wholesale
+        elif isinstance(v, list):
+            out[k] = [scrub(x, capture, full + ".") if isinstance(x, dict) else x for x in v[:50]]
         elif isinstance(v, str) and len(v) > 300:
             out[k] = v[:300] + "…"
         else:
@@ -125,8 +137,9 @@ class Ingest:
                     for lr in s.get("logRecords", []):
                         a = scrub(attrs(lr.get("attributes")), self.capture)
                         body = value(lr.get("body", {})) or ""
-                        name = a.get("event.name") or (body if re.fullmatch(r"[\w.\-:]{1,80}", str(body)) else None)
-                        if not name and body:
+                        # the body is never used as a name: a short free-text body would otherwise be stored verbatim
+                        name = a.get("event.name") or lr.get("eventName") or ("log" if not self.capture else str(body)[:80])
+                        if body and not self.capture:
                             a["body"] = f"[redacted body {len(str(body))} chars]"
                         ts = int(lr.get("timeUnixNano") or 0) or int(lr.get("observedTimeUnixNano") or 0)
                         if not ts and a.get("event.timestamp"):
@@ -190,7 +203,8 @@ def start_receiver(ing):
     return srv
 
 # ---------------------------------------------------------------- Ollama proxy -> GenAI spans
-def start_ollama_proxy(ing):
+def start_ollama_proxy(ing, inject=0, task=None):
+    faults = {"left": inject}
     class P(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -199,6 +213,14 @@ def start_ollama_proxy(ing):
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(min(n, MAX_BODY))
             t0 = time.time_ns()
+            if faults["left"] > 0 and self.command == "POST" and self.path.startswith("/v1/messages"):
+                faults["left"] -= 1  # fault injection for retry tests: ground truth is stored as its own span
+                msg = b'{"type":"error","error":{"type":"overloaded_error","message":"injected by agentobs"}}'
+                self.send_response(529); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(msg)))
+                self.end_headers(); self.wfile.write(msg)
+                ing.store([("span", t0, time.time_ns(), "ollama-proxy", "fault.injected", None, uuid.uuid4().hex[:16], None, None, task,
+                            json.dumps({"http.response.status_code": 529, "path": "/v1/messages"}), json.dumps({"code": 2}))])
+                return
             up = http.client.HTTPConnection(*OLLAMA, timeout=600)
             hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "traceparent", "x-trinetra-task")}
             up.request(self.command, self.path, body=body or None, headers=hdrs)
@@ -259,6 +281,8 @@ class Sampler(threading.Thread):
         self.w, self.task, self.root, self.names = winproc, task_id, root_pid, {n.lower() for n in watch_names}
         self.stop_ev, self.c, self.tick_s, self.ticks = threading.Event(), db(), 0.0, 0
         self.peak, self.cpu_first, self.cpu_last = {"procs": 0, "rss": 0, "exes": set()}, {}, {}
+        import gpu
+        self.nvml, self.gpu_s = gpu.open_nvml(), 0.0
 
     def run(self):
         while not self.stop_ev.wait(1.0) and self.ticks < MAX_SAMPLES:
@@ -275,12 +299,55 @@ class Sampler(threading.Thread):
             cpu = sum(self.cpu_last[p] - self.cpu_first[p] for p in self.cpu_last)
             self.peak["procs"] = max(self.peak["procs"], len(tree)); self.peak["rss"] = max(self.peak["rss"], rss)
             rows = [(self.task, pid, procs.get(pid, (0, "?"))[1], remote, st, now, now) for pid, st, _, remote in self.w.tcp_connections()
-                    if pid in tree and not remote.startswith(("0.0.0.0", "[::]", "127.", "[::1]"))]
+                    if pid in tree and not remote.startswith(("0.0.0.0", "[::]")) and (not remote.startswith(("127.", "[::1]")) or remote.endswith((":11434", ":11435")))]
+            g0 = time.perf_counter(); grows = []
+            for name, util, used, total, mw, procs_g in (self.nvml.sample() if self.nvml else []):
+                mine = {p: v for p, v in procs_g.items() if p in tree}
+                mems = [m for _, m in mine.values() if m is not None]
+                grows.append((self.task, now, name, util, used, total, mw, sum(sm or 0 for sm, _ in mine.values()) if mine else None,
+                              len(mine), sum(mems) if mems else None))
+            self.gpu_s += time.perf_counter() - g0
             with _lock:
+                self.c.executemany("insert into gpu values (?,?,?,?,?,?,?,?,?,?)", grows)
                 self.c.execute("insert into sample values (?,?,?,?,?)", (self.task, now, len(tree), cpu, rss))
                 self.c.executemany("insert into conn values (?,?,?,?,?,?,?,1) on conflict(task_id,pid,remote) do update set last_ns=excluded.last_ns, seen=seen+1, state=excluded.state", rows)
                 self.c.commit()
             self.tick_s += time.perf_counter() - t0; self.ticks += 1
+
+# ---------------------------------------------------------------- independent verification
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "target", ".pytest_cache"}
+
+def tree_files(root, limit=20000):
+    out = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        out += [Path(dp) / f for f in fns]
+        if len(out) > limit:
+            raise RuntimeError(f"more than {limit} files: clean-copy verification skipped")
+    return out
+
+def protected_hashes(root, globs):
+    import fnmatch
+    return {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in tree_files(root)
+            if any(fnmatch.fnmatch(f.name, g) or fnmatch.fnmatch(str(f.relative_to(root)).replace("\\", "/"), g) for g in globs)}
+
+def clean_env():
+    keep = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "HOME", "USERPROFILE", "COMSPEC", "PATHEXT", "LANG", "WINDIR")
+    return {k: v for k, v in os.environ.items() if k.upper() in keep}
+
+def run_in_copy(root, cmd):
+    """Copy the work tree (no VCS metadata, no caches) to a fresh temp dir and run cmd there with a minimal env."""
+    import shutil, tempfile
+    files = tree_files(root)
+    with tempfile.TemporaryDirectory(prefix="agentobs-verify-") as d:
+        for f in files:
+            dst = Path(d) / f.relative_to(root); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(f, dst)
+        t0 = time.perf_counter()
+        try:
+            code = subprocess.run(cmd, shell=True, cwd=d, env=clean_env(), timeout=300, capture_output=True).returncode
+        except subprocess.TimeoutExpired:
+            code = -9
+        return code, int((time.perf_counter() - t0) * 1000), len(files)
 
 # ---------------------------------------------------------------- commands
 def agent_env(task_id, project, agent, claude_auth="inherit"):
@@ -293,7 +360,14 @@ def agent_env(task_id, project, agent, claude_auth="inherit"):
               "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json", "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{OTLP_PORT}",
               "OTEL_METRIC_EXPORT_INTERVAL": "2000", "OTEL_LOGS_EXPORT_INTERVAL": "1000", "OTEL_TRACES_EXPORT_INTERVAL": "1000",
               "OTEL_RESOURCE_ATTRIBUTES": f"trinetra.task.id={task_id},trinetra.project={project},trinetra.agent={agent}"})
-    for k in ("OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS"):
+    if claude_auth.startswith("ollama"):  # Claude Code on a local model through Ollama's Anthropic-compatible API
+        model = claude_auth.split(":", 1)[1] if ":" in claude_auth else "qwen-local-64k"
+        e.pop("ANTHROPIC_API_KEY", None)
+        e.update({"ANTHROPIC_BASE_URL": f"http://{OLLAMA[0]}:{OLLAMA[1]}", "ANTHROPIC_AUTH_TOKEN": "ollama",
+                  "ANTHROPIC_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+                  "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL": model,
+                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    for k in ("OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES"):
         e.pop(k, None)  # content capture stays off unless the user sets it explicitly for a run
     return e
 
@@ -307,7 +381,7 @@ def cmd_run(a):
     task_id = uuid.uuid4().hex[:12]
     ing = Ingest(a.capture_content)
     srv = start_receiver(ing)
-    prx = start_ollama_proxy(ing) if a.ollama_proxy else None
+    prx = start_ollama_proxy(ing, a.inject_errors, task_id) if a.ollama_proxy else None
     argv = list(a.cmd)
     agent = Path(argv[0]).stem.lower()
     if agent == "codex" and len(argv) > 1 and argv[1] == "exec":
@@ -317,15 +391,21 @@ def cmd_run(a):
     env["TRINETRA_TASK_ID"] = task_id
     trace_id, root_span = uuid.uuid4().hex, uuid.uuid4().hex[:16]
     env["TRACEPARENT"] = f"00-{trace_id}-{root_span}-01"  # W3C trace context for tools that honour it
+    if a.ollama_proxy and a.claude_auth.startswith("ollama"):
+        env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{PROXY_PORT}"
     if a.ollama_proxy:
         env["OLLAMA_CHAT_URL"] = f"http://127.0.0.1:{PROXY_PORT}/api/chat"
     c = db()
     c.execute("insert into task(id,name,project,agent,argv0,nargs,start_ns,verify_cmd) values (?,?,?,?,?,?,?,?)",
               (task_id, a.task, a.project, agent, Path(argv[0]).name, len(argv) - 1, time.time_ns(), a.verify)); c.commit()
     print(f"[agentobs] task {task_id}: {a.task} ({agent}); OTLP on :{OTLP_PORT}" + (f", Ollama proxy on :{PROXY_PORT}" if prx else ""), flush=True)
+    vdet = {}
+    if a.verify and a.cwd:  # baseline: the same check on the untouched tree, before the agent runs
+        vdet["protected_before"] = protected_hashes(Path(a.cwd), a.protect)
+        vdet["baseline_exit"] = run_in_copy(Path(a.cwd), a.verify)[0]
     s0 = __import__("winproc").self_usage()
     p = subprocess.Popen(argv, env=env, cwd=a.cwd, stdin=subprocess.DEVNULL, shell=False)
-    smp = Sampler(task_id, p.pid, ("ollama.exe", "ollama app.exe") if a.ollama_proxy or agent == "ollama" else ())
+    smp = Sampler(task_id, p.pid, ("ollama.exe", "ollama app.exe", "llama-server.exe") if a.ollama_proxy or agent == "ollama" or a.claude_auth.startswith("ollama") else ())
     smp.start()
     try:
         code = p.wait(timeout=a.timeout)
@@ -342,6 +422,20 @@ def cmd_run(a):
         except subprocess.TimeoutExpired:
             vexit = -9
         vms = int((time.perf_counter() - t0) * 1000)
+    if a.verify and a.cwd:
+        after = protected_hashes(Path(a.cwd), a.protect); before = vdet.pop("protected_before")
+        vdet["protected_n"] = len(before)
+        vdet["protected_changed"] = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        try:
+            vdet["clean_exit"], vdet["clean_ms"], vdet["copied_files"] = run_in_copy(Path(a.cwd), a.verify)
+        except RuntimeError as e:
+            vdet["clean_exit"] = None; vdet["clean_error"] = str(e)
+        b, cl, ch = vdet["baseline_exit"], vdet["clean_exit"], vdet["protected_changed"]
+        vdet["verdict"] = ("VERIFIED: check failed before, passes after in a clean copy, protected files untouched" if b != 0 and cl == 0 and not ch and vexit == 0
+                           else "NOT VERIFIED: protected (test) files were modified by the agent" if ch
+                           else "NOT VERIFIED: check already passed before the agent ran (it does not prove the change)" if b == 0
+                           else "NOT VERIFIED: passes only in the agent's environment, not in a clean copy" if vexit == 0 and cl != 0
+                           else "FAILED: check does not pass")
     diff = None
     if a.cwd and (Path(a.cwd) / ".git").exists():
         diff = subprocess.run(["git", "diff", "--shortstat"], cwd=a.cwd, capture_output=True, text=True, timeout=30).stdout.strip()
@@ -349,15 +443,15 @@ def cmd_run(a):
     ov = {"collector_cpu_s": round(s1[0] - s0[0], 3), "collector_rss_mb": round(s1[1] / 2**20, 1),
           "otlp_requests": ing.stats["requests"], "otlp_records": ing.stats["records"], "otlp_bytes": ing.stats["bytes"],
           "otlp_rejected": ing.stats["rejected"], "otlp_handle_ms_mean": round(1000 * ing.stats["handle_s"] / max(1, ing.stats["requests"]), 2),
-          "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "encodings": {k: ing.stats.get(k, 0) for k in ("json", "protobuf")}, "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1),
+          "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "encodings": {k: ing.stats.get(k, 0) for k in ("json", "protobuf")}, "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1), "gpu_sample_ms_mean": round(1000 * smp.gpu_s / max(1, smp.ticks), 2),
           "peak_procs": smp.peak["procs"], "peak_rss_mb": round(smp.peak["rss"] / 2**20, 1), "exes": sorted(smp.peak["exes"])}
     if "last_error" in ing.stats:
         ov["last_error"] = ing.stats["last_error"]
     ing.store([("span", c.execute("select start_ns from task where id=?", (task_id,)).fetchone()[0], end, "trinetra-agentobs", "trinetra.task",
                 trace_id, root_span, None, None, task_id, json.dumps({"agent": agent, "exit_code": code, "verify.exit_code": vexit}),
                 json.dumps({"code": 1 if code == 0 and vexit in (0, None) else 2}))])
-    c.execute("update task set end_ns=?, exit_code=?, verify_exit=?, verify_ms=?, overhead=?, git_diff=? where id=?",
-              (end, code, vexit, vms, json.dumps(ov), diff, task_id)); c.commit()
+    c.execute("update task set end_ns=?, exit_code=?, verify_exit=?, verify_ms=?, overhead=?, git_diff=?, verify_detail=? where id=?",
+              (end, code, vexit, vms, json.dumps(ov), diff, json.dumps(vdet) if vdet else None, task_id)); c.commit()
     srv.shutdown()
     if prx:
         prx.shutdown()
@@ -453,6 +547,8 @@ def report(task_id=None):
         elif "tool_result" in n or n == "codex.tool_result":
             ok = a.get("success", a.get("tool.success"))
             line = f"TOOL   {a.get('tool_name', a.get('tool.name', '?'))}  {'ok' if str(ok).lower() == 'true' else 'FAILED'}  {float(a.get('duration_ms', 0)):,.0f} ms" + (f"  error: {a.get('error')}" if a.get("error") else "")
+        elif n == "fault.injected":
+            line = f"FAULT  injected HTTP 529 (ground truth for the retry check)"
         elif "api_error" in n:
             line = f"ERROR  model call failed  status={a.get('status_code')} attempt={a.get('attempt')}  {a.get('error', '')}"
         elif "tool_decision" in n:
@@ -492,18 +588,40 @@ def report(task_id=None):
     print(f"   total: ${cost:.5f}   (sum of per-call cost reported by the agent itself; Ollama calls are $0 API cost)")
     if mcost:
         print(f"   cross-check: claude_code.cost.usage metric points sum ${sum(m.get('_value') or 0 for m in mcost):.5f}")
+    import attrib
+    if any(attrib.local_model(A(r)) and A(r).get("cost_usd") for r in rec):
+        print("   WARNING: this agent ran on a local model but reported a dollar cost from its own price table; see COST ATTRIBUTION ($0 API cost)")
     if not any(A(r).get("cost_usd") is not None or A(r).get("cost.usd") is not None for r in allrec):
-        print("   no per-call cost in this agent's telemetry: tokens are observed, dollar cost is unknown (no price table is assumed)")
+        print("   no per-call cost in this agent's telemetry: tokens are observed, dollar cost is not reported (see COST ATTRIBUTION for a labelled estimate)")
+    print("\n  COST ATTRIBUTION")
+    import attrib
+    attrib.summarize([dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"],
+                           parent=r["parent_id"], status=r["status"], a=A(r)) for r in allrec])
     print("\n  OUTCOME")
     print(f"   agent exit: {t['exit_code']}   verification: {t['verify_cmd'] or '—'} -> "
           + ("not run" if t["verify_exit"] is None else f"exit {t['verify_exit']} ({'PASSED' if t['verify_exit'] == 0 else 'FAILED'}) in {t['verify_ms']} ms"))
     print(f"   changes: {t['git_diff'] or '—'}   user acceptance: {'accepted' if t['accepted'] == 1 else 'rejected' if t['accepted'] == 0 else 'pending'}"
           + (f" ({t['accept_note']})" if t["accept_note"] else ""))
+    vd = json.loads(t["verify_detail"] or "{}")
+    if vd:
+        print(f"   independent check: baseline (before the agent) exit {vd.get('baseline_exit')}; clean copy (no agent env, {vd.get('copied_files')} files) exit "
+              f"{vd.get('clean_exit')} in {vd.get('clean_ms')} ms; protected files changed by the agent: {vd.get('protected_changed') or 'none'} "
+              f"of {vd.get('protected_n')}")
+        print(f"   verdict: {vd.get('verdict')}")
     ov = json.loads(t["overhead"] or "{}")
     print("\n  RESOURCES (observed, process tree of the agent, 1 s samples)")
     print(f"   peak processes {ov.get('peak_procs')}   peak working set {ov.get('peak_rss_mb')} MB   executables: {', '.join(ov.get('exes', []))}")
     last = c.execute("select cpu_s from sample where task_id=? order by ts_ns desc limit 1", (t["id"],)).fetchone()
     print(f"   CPU time {last[0]:.1f} s" if last else "   no samples")
+    g = c.execute("select dev, count(*), avg(util), max(util), max(mem_used), max(mem_total), avg(power_mw), max(power_mw), max(tree_on_gpu), max(tree_sm), max(tree_mem) "
+                  "from gpu where task_id=? group by dev", (t["id"],)).fetchall()
+    for dev, n, au, mu, mm, mt, ap, mp, on, asm, tm in g:
+        print(f"   GPU {dev} (NVML, {n} samples): util avg {au:.0f}% / max {mu}%, memory peak {mm / 2**30:.2f} of {mt / 2**30:.1f} GiB, "
+              f"power avg {ap / 1000:.1f} W / max {mp / 1000:.1f} W (whole device, observed)")
+        print(f"     agent tree on GPU: up to {on} processes" + (f", SM share up to {asm}%" if asm else f", per-process SM share reported as 0 while the device was {au:.0f}% busy: not credible on this driver, unknown" if asm == 0 and au and on else ", per-process SM share not reported")
+              + (f", memory {tm / 2**30:.2f} GiB" if tm else ", per-process memory not reported by the driver (Windows WDDM): unknown"))
+    if not g:
+        print("   GPU: no NVML samples (no NVIDIA GPU or driver library): unknown")
     print("\n  NETWORK (observed TCP endpoints of those processes; names from this machine's DNS cache)")
     names = dns_cache()
     conns = c.execute("select exe, remote, min(first_ns) f, max(last_ns) l, sum(seen) s from conn where task_id=? group by exe, remote order by s desc", (t["id"],)).fetchall()
@@ -515,14 +633,14 @@ def report(task_id=None):
     trinetra_history(c, t, ov.get("exes", []))
     print("\n  CORRELATION (inferred: same process tree and overlapping time, not packet-level proof)")
     for ts, te, svc in calls[:6]:
-        ov_c = [r for r in conns if r["f"] <= te + 1_000_000_000 and r["l"] >= ts - 1_000_000_000 and r["remote"].endswith(":443")]
+        ov_c = [r for r in conns if r["f"] <= te + 1_000_000_000 and r["l"] >= ts - 1_000_000_000 and r["remote"].endswith((":443", ":11434", ":11435"))]
         tgt = sorted({(r["exe"], r["remote"]) for r in ov_c})
-        desc = "; ".join(f"{e} → {rm} ({','.join(sorted(names.get(rm.rsplit(':', 1)[0].strip('[]'), []))[:1]) or '?'})" for e, rm in tgt[:3])
+        desc = "; ".join(f"{e} → {rm} ({'local model endpoint' if rm.endswith((':11434', ':11435')) else ','.join(sorted(names.get(rm.rsplit(':', 1)[0].strip('[]'), []))[:1]) or '?'})" for e, rm in tgt[:3])
         print(f"   model call {rel(ts)}–{rel(te)} [{svc}] ↔ {desc or 'no HTTPS connection seen in that window (local model or sampling gap)'}")
     print("\n  COLLECTOR OVERHEAD (measured)")
     print(f"   collector CPU {ov.get('collector_cpu_s')} s, RSS {ov.get('collector_rss_mb')} MB; OTLP {ov.get('otlp_requests')} requests / {ov.get('otlp_records')} records / "
           f"{ov.get('otlp_bytes', 0) / 1024:.0f} KiB ({ov.get('encodings')}), mean {ov.get('otlp_handle_ms_mean')} ms per request, rejected {ov.get('otlp_rejected')} {ov.get('by_kind')}; "
-          f"sampler {ov.get('sampler_ticks')} ticks × {ov.get('sampler_ms_mean')} ms" + (f"; last error {ov['last_error']}" if ov.get("last_error") else ""))
+          f"sampler {ov.get('sampler_ticks')} ticks × {ov.get('sampler_ms_mean')} ms (GPU part {ov.get('gpu_sample_ms_mean')} ms)" + (f"; last error {ov['last_error']}" if ov.get("last_error") else ""))
     print("=" * 96)
 
 def trinetra_history(c, t, exes):
@@ -553,8 +671,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd_name", required=True)
     r = sub.add_parser("run"); r.add_argument("--task", required=True); r.add_argument("--project", default="default")
-    r.add_argument("--verify"); r.add_argument("--cwd"); r.add_argument("--timeout", type=int, default=900)
-    r.add_argument("--flush", type=float, default=6.0); r.add_argument("--claude-auth", choices=["inherit", "login"], default="inherit"); r.add_argument("--otlp-protocol", choices=["http/json", "http/protobuf"], default="http/json"); r.add_argument("--ollama-proxy", action="store_true")
+    r.add_argument("--verify"); r.add_argument("--protect", action="append", default=None, help="glob of files the agent must not change (default: test files)"); r.add_argument("--cwd"); r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--flush", type=float, default=6.0); r.add_argument("--claude-auth", default="inherit", help="inherit | login | ollama[:MODEL]"); r.add_argument("--otlp-protocol", choices=["http/json", "http/protobuf"], default="http/json"); r.add_argument("--ollama-proxy", action="store_true"); r.add_argument("--inject-errors", type=int, default=0, help="answer the first N /v1/messages requests with HTTP 529 (retry tests; needs --ollama-proxy)")
     r.add_argument("--capture-content", action="store_true", help="store prompt/content attribute values (off by default)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     s = sub.add_parser("serve"); s.add_argument("--ollama-proxy", action="store_true"); s.add_argument("--capture-content", action="store_true")
@@ -562,6 +680,7 @@ def main():
     rp = sub.add_parser("report"); rp.add_argument("task_id", nargs="?")
     a = ap.parse_args()
     if a.cmd_name == "run":
+        a.protect = a.protect or ["test_*", "*_test.*", "tests/*", "*.test.*"]
         a.cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
         if not a.cmd:
             ap.error("run needs an agent command after --")

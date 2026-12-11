@@ -14,6 +14,10 @@ python agentobs.py run --task "fix bug" --cwd REPO --verify "python -m unittest 
 python agentobs.py run --task "..." --ollama-proxy --verify "..." -- python worker.py task.json
 python agentobs.py report [TASK_ID]          # re-render; Trinetra cells appear once their 5-minute period closes
 python agentobs.py accept TASK_ID yes|no     # record your own acceptance
+# Claude Code on a local model (Ollama's Anthropic-compatible API); subagents and MCP tools are traced the same way
+python agentobs.py run --task "..." --claude-auth ollama[:MODEL] [--ollama-proxy --inject-errors 2] -- claude -p "..." --mcp-config demo/mcp.json
+python privacy_test.py        # canary test of the redaction rules (JSON + protobuf); exit 1 on any leak
+python bench_overhead.py      # receiver and sampler overhead on synthetic load
 ```
 
 - **Protocols reused:** OTLP/HTTP in (JSON or protobuf, decoded by the stdlib `otlp_pb.py`), OpenTelemetry GenAI attributes, and W3C `traceparent`
@@ -28,4 +32,13 @@ python agentobs.py accept TASK_ID yes|no     # record your own acceptance
   - *Observed:* telemetry emitted by the agents; process, CPU, memory and TCP samples; verification exit codes.
   - *Inferred:* links between model calls and connections, made by process and time; Trinetra's 5-minute cells.
   - *Reported by the agent:* Claude Code's `cost_usd`.
-  - Codex reports tokens but no cost, so its dollar cost is shown as unknown.
+  - *Estimated:* Codex reports tokens but no cost; its cost is estimated from `prices.json` (source URL and date in the
+    file) and labelled ESTIMATED. Models not in the file stay unknown. When Claude Code runs on a local model it still
+    reports a dollar cost from its own price table; that figure is shown but replaced by $0 API cost.
+- **Attribution** (`attrib.py`): per answer (turn), per agent and subagent (from span parents), per model, retries
+  (attempt counts; `--inject-errors` gives ground truth), and per tool result consumed (inferred, split evenly).
+- **Verification:** `--verify` runs the check on the untouched tree first (baseline), again after the agent in a clean
+  copy with a minimal environment, and hashes `--protect` files (default: test files) before and after. Only
+  "failed before, passes in a clean copy, tests untouched" is reported as VERIFIED.
+- **GPU** (`gpu.py`): NVIDIA NVML via ctypes, whole-device utilisation, memory and power each second. Per-process
+  figures are shown only when the driver reports them (Windows WDDM does not).
