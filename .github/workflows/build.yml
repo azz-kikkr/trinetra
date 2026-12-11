@@ -1,9 +1,11 @@
 name: build
 
 on:
+  # experimental/* branches are deliberately excluded: experiments stay isolated from the beta's builds
   push:
-    branches: [dev/v0.2, dev/v0.3, dev/v0.4, main]
+    branches: [dev/v0.4, main]
   pull_request:
+    branches: [dev/v0.4, main]
   workflow_dispatch:
 
 permissions:
