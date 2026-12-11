@@ -51,6 +51,14 @@ def req(port, method, path, body=None):
     c.getresponse().read(); c.close()
     return (time.perf_counter() - t) * 1000
 
+def sink_count():
+    import sqlite3
+    db = os.environ.get("BENCH_SINK_DB")
+    if not db:
+        return 0
+    with sqlite3.connect(db, timeout=5) as c:
+        return c.execute("select count(*) from record where kind='span'").fetchone()[0] + (c.execute("select coalesce(sum(n),0) from span_rollup").fetchone()[0])
+
 def block(tool_pid, oll_pid):
     c0t, c0o = tree_cpu(tool_pid), tree_cpu(oll_pid)
     h = [req(18765, "GET", "/tool/lookup?ticket=1") for _ in range(HTTP_N)]
@@ -74,14 +82,16 @@ def main():
             res["off"].append(block(tool.pid, oll.pid))
             obi_env = dict(os.environ, OTEL_EBPF_AUTO_TARGET_EXE=f"{EXP}/bin/*", OTEL_EXPORTER_OTLP_ENDPOINT=OTLP,
                            OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf", OTEL_EBPF_LOG_LEVEL="warn", OTEL_EBPF_METRICS_INTERVAL="10s",
-                           OTEL_EBPF_BPF_FS_PATH="/opt/trinetra-obi/bpffs")
+                           OTEL_EBPF_BPF_FS_PATH="/opt/trinetra-obi/bpffs", OTEL_EBPF_OTLP_TRACES_BATCH_TIMEOUT="1s")
             obi = subprocess.Popen(["timeout", "600", OBI], env=obi_env, stdout=open(EXP / f"obi-bench-{r}.log", "w"), stderr=subprocess.STDOUT)
             time.sleep(15)  # discovery + attach
             opid = next((p for p in tree(obi.pid) if p != obi.pid), obi.pid)
             c0 = cpu_rss(opid)[0]; t0 = time.time()
             res["on"].append(block(tool.pid, oll.pid))
             c1, rss = cpu_rss(opid)
-            obi_stats.append({"obi_cpu_s": round(c1 - c0, 2), "block_s": round(time.time() - t0, 1), "obi_rss_mb": round(rss / 2**20, 1),
+            n0 = sink_count(); time.sleep(8)  # let OBI export the block's spans before stopping it (not in the timed block)
+            c2, _ = cpu_rss(opid)
+            obi_stats.append({"spans_received_after_block": sink_count() - n0, "obi_cpu_s_incl_export": round(c2 - c0, 2),"obi_cpu_s": round(c1 - c0, 2), "block_s": round(time.time() - t0, 1), "obi_rss_mb": round(rss / 2**20, 1),
                               "obi_cpu_pct_of_one_core": round(100 * (c1 - c0) / (time.time() - t0), 2)})
             obi.terminate(); obi.wait(30)
             time.sleep(3)

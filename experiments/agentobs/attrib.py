@@ -89,6 +89,15 @@ def model_calls(recs):
             c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.request.model") or f"{a.get('trinetra.app')} (model not visible)",
                      inp=0, out=0, cached=0, cost=None, how="unknown (web app: no token counts without reading content)",
                      attempt=num(a.get("attempt")) or 1, ok='"code": 2' not in (r["status"] or ""), qs=None)
+        elif r["kind"] == "span" and a.get("gen_ai.operation.name") in ("chat", "text_completion", "generate_content", "embeddings") \
+                and r["service"] not in ("claude-code", "ollama-proxy") and (a.get("gen_ai.usage.input_tokens") is not None or a.get("gen_ai.usage.output_tokens") is not None):
+            prov = a.get("gen_ai.provider.name") or a.get("gen_ai.system")
+            local = prov in ("ollama", "llama.cpp", "lmstudio", "vllm") or str(a.get("server.address", "")).startswith(("127.", "localhost"))
+            c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.response.model") or a.get("gen_ai.request.model"),
+                     inp=num(a.get("gen_ai.usage.input_tokens")), out=num(a.get("gen_ai.usage.output_tokens")),
+                     cached=num(a.get("gen_ai.usage.cache_read.input_tokens")), cost=0.0 if local else None,
+                     how="local ($0 API)" if local else "unknown (no cost attribute)", attempt=num(a.get("attempt")) or 1,
+                     ok='"code": 2' not in (r["status"] or ""), qs=None)
         elif n.startswith("chat ") and r["service"] == "ollama-proxy":
             c = dict(ts=r["ts"], te=r["te"] or r["ts"], model=a.get("gen_ai.response.model"), inp=num(a.get("gen_ai.usage.input_tokens")),
                      out=num(a.get("gen_ai.usage.output_tokens")), cached=0, cost=0.0, how="local ($0 API)", attempt=1,
@@ -97,7 +106,11 @@ def model_calls(recs):
             c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id") or a.get("gen_ai.conversation.id"),
                      billing=billing(a, c), provider=provider(a, r["service"]), session=a.get("session.id") or a.get("gen_ai.conversation.id") or a.get("conversation.id"))
             calls.append(c)
-    return calls
+    # the same request seen by two collectors (agent span + proxy/eBPF span below it): count it once
+    ids = {c["span"] for c in calls if c["span"]}
+    kept = [c for c in calls if not (c["parent"] in ids)]
+    model_calls.duplicates = len(calls) - len(kept)
+    return kept
 
 def attribute(recs):
     spans = {r["span"]: r for r in recs if r["kind"] == "span" and r["span"]}
@@ -221,6 +234,8 @@ def summarize(recs, out=print, energy=None):
     out("   by tool result consumed (inferred: a call is charged to the tool results that finished since that agent's previous call; split evenly):")
     for k, (n, usd, unk) in sorted(tg.items(), key=lambda x: -x[1][1])[:10]:
         out(f"     {k:<50} {n:>3} calls  " + ("unknown" if unk == n else f"${usd:.5f}"))
+    if getattr(model_calls, "duplicates", 0):
+        out(f"   ({model_calls.duplicates} duplicate observations of the same model call merged: a GenAI span nested directly under another)")
     if inferred_parent:
         out(f"   ({inferred_parent} parentless model events placed in their enclosing span by time: inferred)")
     for s in turns:  # Codex reports per-turn totals: cross-check the sum of per-call tokens

@@ -125,7 +125,8 @@ class Ingest:
                     for sp in s.get("spans", []):
                         st = sp.get("status", {})
                         dur = int(sp.get("endTimeUnixNano", 0)) - int(sp.get("startTimeUnixNano", 0))
-                        if dur < 2_000_000 and st.get("code") != 2:
+                        # roll up only short INTERNAL spans; client/server spans (kind 2/3) are kept: they link traces across processes
+                        if dur < 2_000_000 and st.get("code") != 2 and int(sp.get("kind") or 1) not in (2, 3):
                             key = (task, svc, sp.get("name"), int(sp.get("startTimeUnixNano", 0)) // 60_000_000_000)
                             n, tot = self.rollup.get(key, (0, 0)); self.rollup[key] = (n + 1, tot + dur)
                             continue
@@ -513,6 +514,12 @@ def report(task_id=None):
     # Codex doesn't carry resource attributes from our env: claim its records by time window + service (inferred)
     extra = c.execute("select * from record where task_id is null and ts_ns between ? and ? and service like 'codex%' order by ts_ns",
                       (T0, (t["end_ns"] or time.time_ns()))).fetchall()
+    # records from other collectors (e.g. eBPF/OBI) that joined this task's trace through W3C traceparent: observed
+    traces = [r[0] for r in c.execute("select distinct trace_id from record where task_id=? and trace_id is not null", (t["id"],))]
+    joined = c.execute("select * from record where task_id is null and trace_id in (%s) order by ts_ns" % ",".join("?" * len(traces)), traces).fetchall() if traces else []
+    extra = list(extra) + list(joined)
+    if joined:
+        print(f"  joined by trace id (observed): {len(joined)} records from " + ", ".join(sorted({r['service'] for r in joined})))
     rel = lambda ns: f"+{(ns - T0) / 1e9:6.2f}s"
     print("\n" + "=" * 96)
     print(f"TASK {t['id']}  \"{t['name']}\"  project={t['project']}  agent={t['agent']}")
@@ -520,7 +527,8 @@ def report(task_id=None):
     allrec = list(rec) + list(extra)
     sessions = sorted({r["session_id"] for r in allrec if r["session_id"]})
     print(f"  sessions: {', '.join(sessions) or '—'}   telemetry records: {len(rec)} tagged with the task id (observed)"
-          + (f", {len(extra)} codex records matched by time window (inferred)" if extra else ""))
+          + (f", {len(extra) - len(joined)} codex records matched by time window (inferred)" if len(extra) > len(joined) else "")
+          + (f", {len(joined)} records from other collectors joined by trace id (observed)" if joined else ""))
     A = lambda r: json.loads(r["attrs"] or "{}")
     cost, tokens, calls = 0.0, {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}, []
     parent = {r["span_id"]: r["parent_id"] for r in allrec if r["kind"] == "span" and r["span_id"]}
@@ -625,7 +633,20 @@ def report(task_id=None):
     print(f"   CPU time {last[0]:.1f} s" if last else "   no samples")
     print(f"   collectors: {', '.join(ov.get('collectors', [])) or 'none'}" + (f"; unavailable: {ov['collectors_unavailable']}" if ov.get("collectors_unavailable") else ""))
     fmt = lambda v, f, unit="": "unknown" if v is None else (f % v) + unit
+    # one physical GPU can appear through two collectors (NVML and Windows counters): match by memory in use
+    avgmem = {d: m for d, m in c.execute("select dev, avg(mem_used) from gpu where task_id=? and mem_used > 0 group by dev", (t["id"],))}
+    same_as = {}
+    for d, m in avgmem.items():
+        if "[gpu-pdh]" in d:
+            match = [n for n, mn in avgmem.items() if "[gpu-pdh]" not in n and abs(mn - m) <= 0.25 * max(mn, m)]
+            if len(match) == 1:
+                same_as[d] = match[0]
     for dev, in c.execute("select distinct dev from gpu where task_id=?", (t["id"],)).fetchall():
+        if dev in same_as:
+            r = c.execute("select avg(tree_sm), max(tree_mem) from gpu where task_id=? and dev=?", (t["id"], dev)).fetchone()
+            print(f"   {dev}: same GPU as {same_as[dev].split(' [')[0]} (matched by memory in use: inferred); device totals not counted twice; "
+                  f"agent tree util avg {'unknown' if r[0] is None else '%.0f%%' % r[0]}, memory peak {'unknown' if not r[1] else '%.2f GiB' % (r[1] / 2**30)}")
+            continue
         rows = c.execute("select util, mem_used, mem_total, power_mw, tree_sm, tree_on_gpu, tree_mem from gpu where task_id=? and dev=? order by ts_ns", (t["id"], dev)).fetchall()
         U = [r[0] for r in rows if r[0] is not None]; P = [r[3] for r in rows if r[3] is not None]; TS = [r[4] for r in rows if r[4] is not None]
         TM = [r[6] for r in rows if r[6] is not None]; M = [r[1] for r in rows if r[1] is not None]
@@ -674,8 +695,14 @@ def task_energy(c, task_id):
         if util and ts in pdh:
             tree_j += mw / 1000 * min(1.0, pdh[ts] / util); n += 1
     if n and tree_j > 0:
-        return (tree_j, f"GPU only, agent-tree share of measured device power by utilisation: inferred; device total {dev_j:,.0f} J")
-    return (dev_j, "GPU only, whole device during the task (includes other processes)")
+        return (tree_j, f"estimated task energy: GPU only, agent-tree share of measured device power by utilisation (inferred); "
+                        f"whole-device energy {dev_j:,.0f} J is context, not task energy")
+    used = c.execute("select count(*) from gpu where task_id=? and (tree_on_gpu > 0 or tree_sm > 0)", (task_id,)).fetchone()[0]
+    if used:
+        return (None, f"agent processes used the GPU but no per-process share is available; whole-device energy {dev_j:,.0f} J "
+                      "is not attributed (it includes other processes)")
+    return (None, f"the agent's processes on this machine never used its GPU (inference ran elsewhere or on CPU); "
+                  f"this machine's whole-device GPU energy {dev_j:,.0f} J is not task energy")
 
 def trinetra_history(c, t, exes):
     """What Trinetra itself observed for these executables (its history.sqlite, opened read-only)."""

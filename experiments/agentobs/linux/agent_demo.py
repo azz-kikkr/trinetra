@@ -38,14 +38,17 @@ def chat(q):
         ("gen_ai.usage.output_tokens", {"intValue": str(d.get("eval_count", 0))}))]
     return d
 
+answers = {}
 call(TOOLS, "GET", f"/tool/lookup?ticket=42&token={CAN}", name="tool lookup")
-chat("Name one prime number.")
+answers["prime"] = chat("Name one prime number. Reply with the number only.").get("message", {}).get("content", "")
 call(TOOLS, "POST", "/tool/run", {"cmd": f"echo {CAN}"}, name="tool run")
 for attempt in (1, 2):  # flaky tool: first attempt 503, retry succeeds
     st, _ = call(TOOLS, "GET", "/tool/flaky", name="tool flaky", attrs={"attempt": attempt})
     if st == 200:
         break
-chat("Name one even number.")
+answers["even"] = chat("Name one even number. Reply with the number only.").get("message", {}).get("content", "")
+out = os.path.expanduser("~/trinetra-obi-exp/out"); os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "answers.json"), "w").write(json.dumps(answers))  # task output stays on this host, never in telemetry
 
 payload = {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "agent-demo"}},
            {"key": "trinetra.task.id", "value": {"stringValue": os.environ.get("TRINETRA_TASK_ID", "")}}]},
