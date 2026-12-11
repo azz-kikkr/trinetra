@@ -16,7 +16,7 @@ python agentobs.py report [TASK_ID]          # re-render; Trinetra cells appear 
 python agentobs.py accept TASK_ID yes|no     # record your own acceptance
 ```
 
-- **Protocols reused:** OTLP/HTTP JSON in, OpenTelemetry GenAI attributes, and W3C `traceparent`
+- **Protocols reused:** OTLP/HTTP in (JSON or protobuf, decoded by the stdlib `otlp_pb.py`), OpenTelemetry GenAI attributes, and W3C `traceparent`
   for nesting. Nothing custom on the wire.
 - **Local and bounded:** listens on 127.0.0.1 only. Request bodies ≤ 4 MiB, ≤ 200k records,
   ≤ 3600 samples per task. Spans under 2 ms are rolled up into counts. The database is

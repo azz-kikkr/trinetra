@@ -5,9 +5,8 @@
   agentobs.py report [TASK_ID]
   agentobs.py serve [--ollama-proxy]          # receiver only, until Ctrl+C
 
-* Ingests standard OTLP/HTTP JSON (logs, traces, metrics) on 127.0.0.1:4318 from tools that already
-  emit OpenTelemetry (Claude Code, Codex). Protobuf requests are refused with 415, so configure
-  exporters for http/json.
+* Ingests standard OTLP/HTTP (JSON or protobuf; logs, traces, metrics) on 127.0.0.1:4318 from tools
+  that already emit OpenTelemetry (Claude Code, Codex, OBI).
 * An optional Ollama proxy (127.0.0.1:11435 -> 11434) emits OpenTelemetry GenAI spans from the
   metrics Ollama returns (model, token counts, durations). It never stores prompts or outputs.
 * While a task runs, the agent's process tree is sampled once a second: CPU, working set and TCP
@@ -22,6 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import otlp_pb  # noqa: E402
 DB = Path(os.environ.get("AGENTOBS_DB", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "trinetra-agentobs" / "agentobs.sqlite"))
 OTLP_PORT, PROXY_PORT, OLLAMA = 4318, 11435, ("127.0.0.1", 11434)
 MAX_BODY, MAX_RECORDS, MAX_SAMPLES = 4 << 20, 200_000, 3600
@@ -163,21 +163,23 @@ def make_handler(ing):
             kind = {"/v1/traces": "spans", "/v1/logs": "logs", "/v1/metrics": "metrics"}.get(self.path)
             n = int(self.headers.get("Content-Length") or 0)
             ctype = self.headers.get("Content-Type", "")
-            if not kind or n > MAX_BODY or "json" not in ctype:
+            pb = "protobuf" in ctype
+            if not kind or n > MAX_BODY or not (pb or "json" in ctype):
                 self.rfile.read(min(n, MAX_BODY))
                 ing.stats["rejected"] += 1
-                self.send_response(415 if kind and "json" not in ctype else 400); self.end_headers(); return
+                self.send_response(415 if kind else 400); self.end_headers(); return
             raw = self.rfile.read(n)
             if self.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)[:MAX_BODY * 4]
             try:
-                ing.handle(kind, json.loads(raw))
+                ing.handle(kind, otlp_pb.decode(kind, raw) if pb else json.loads(raw))
+                ing.stats["protobuf" if pb else "json"] = ing.stats.get("protobuf" if pb else "json", 0) + 1
                 code = 200
             except Exception as e:  # malformed payload: count, never crash the receiver
                 ing.stats["rejected"] += 1; ing.stats["last_error"] = repr(e)[:200]; code = 400
             ing.stats["requests"] += 1; ing.stats["bytes"] += n
-            self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
-            self.wfile.write(b"{}")
+            self.send_response(code); self.send_header("Content-Type", "application/x-protobuf" if pb else "application/json"); self.end_headers()
+            self.wfile.write(b"" if pb else b"{}")  # empty Export*ServiceResponse
             ing.stats["handle_s"] += time.perf_counter() - t0
     return H
 
@@ -311,6 +313,7 @@ def cmd_run(a):
     if agent == "codex" and len(argv) > 1 and argv[1] == "exec":
         argv[2:2] = codex_otel_args(task_id)
     env = agent_env(task_id, a.project, agent, a.claude_auth)
+    env["OTEL_EXPORTER_OTLP_PROTOCOL"] = a.otlp_protocol
     env["TRINETRA_TASK_ID"] = task_id
     trace_id, root_span = uuid.uuid4().hex, uuid.uuid4().hex[:16]
     env["TRACEPARENT"] = f"00-{trace_id}-{root_span}-01"  # W3C trace context for tools that honour it
@@ -346,7 +349,7 @@ def cmd_run(a):
     ov = {"collector_cpu_s": round(s1[0] - s0[0], 3), "collector_rss_mb": round(s1[1] / 2**20, 1),
           "otlp_requests": ing.stats["requests"], "otlp_records": ing.stats["records"], "otlp_bytes": ing.stats["bytes"],
           "otlp_rejected": ing.stats["rejected"], "otlp_handle_ms_mean": round(1000 * ing.stats["handle_s"] / max(1, ing.stats["requests"]), 2),
-          "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1),
+          "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "encodings": {k: ing.stats.get(k, 0) for k in ("json", "protobuf")}, "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1),
           "peak_procs": smp.peak["procs"], "peak_rss_mb": round(smp.peak["rss"] / 2**20, 1), "exes": sorted(smp.peak["exes"])}
     if "last_error" in ing.stats:
         ov["last_error"] = ing.stats["last_error"]
@@ -433,7 +436,7 @@ def report(task_id=None):
             undated += 1; continue
         if n == "codex.api_request":
             line = f"HTTP   {a.get('endpoint', '?')} -> {a.get('http.response.status_code')}  attempt={a.get('attempt')}  {float(a.get('duration_ms') or 0):,.0f} ms"
-        elif n == "claude_code.api_request" or n.startswith("chat ") or n == "codex.sse_event" and a.get("event.kind") == "response.completed":
+        elif n in ("claude_code.api_request", "api_request") and r["service"] != "codex_exec" or n.startswith("chat ") or n == "codex.sse_event" and a.get("event.kind") == "response.completed":
             inp = a.get("input_tokens", a.get("gen_ai.usage.input_tokens", a.get("input_token_count"))) or 0
             out = a.get("output_tokens", a.get("gen_ai.usage.output_tokens", a.get("output_token_count"))) or 0
             cr = a.get("cache_read_tokens", a.get("cached_token_count")) or 0
@@ -518,7 +521,7 @@ def report(task_id=None):
         print(f"   model call {rel(ts)}–{rel(te)} [{svc}] ↔ {desc or 'no HTTPS connection seen in that window (local model or sampling gap)'}")
     print("\n  COLLECTOR OVERHEAD (measured)")
     print(f"   collector CPU {ov.get('collector_cpu_s')} s, RSS {ov.get('collector_rss_mb')} MB; OTLP {ov.get('otlp_requests')} requests / {ov.get('otlp_records')} records / "
-          f"{ov.get('otlp_bytes', 0) / 1024:.0f} KiB, mean {ov.get('otlp_handle_ms_mean')} ms per request, rejected {ov.get('otlp_rejected')} {ov.get('by_kind')}; "
+          f"{ov.get('otlp_bytes', 0) / 1024:.0f} KiB ({ov.get('encodings')}), mean {ov.get('otlp_handle_ms_mean')} ms per request, rejected {ov.get('otlp_rejected')} {ov.get('by_kind')}; "
           f"sampler {ov.get('sampler_ticks')} ticks × {ov.get('sampler_ms_mean')} ms" + (f"; last error {ov['last_error']}" if ov.get("last_error") else ""))
     print("=" * 96)
 
@@ -551,7 +554,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd_name", required=True)
     r = sub.add_parser("run"); r.add_argument("--task", required=True); r.add_argument("--project", default="default")
     r.add_argument("--verify"); r.add_argument("--cwd"); r.add_argument("--timeout", type=int, default=900)
-    r.add_argument("--flush", type=float, default=6.0); r.add_argument("--claude-auth", choices=["inherit", "login"], default="inherit"); r.add_argument("--ollama-proxy", action="store_true")
+    r.add_argument("--flush", type=float, default=6.0); r.add_argument("--claude-auth", choices=["inherit", "login"], default="inherit"); r.add_argument("--otlp-protocol", choices=["http/json", "http/protobuf"], default="http/json"); r.add_argument("--ollama-proxy", action="store_true")
     r.add_argument("--capture-content", action="store_true", help="store prompt/content attribute values (off by default)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     s = sub.add_parser("serve"); s.add_argument("--ollama-proxy", action="store_true"); s.add_argument("--capture-content", action="store_true")
