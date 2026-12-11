@@ -106,11 +106,31 @@ def model_calls(recs):
             c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id") or a.get("gen_ai.conversation.id"),
                      billing=billing(a, c), provider=provider(a, r["service"]), session=a.get("session.id") or a.get("gen_ai.conversation.id") or a.get("conversation.id"))
             calls.append(c)
-    # the same request seen by two collectors (agent span + proxy/eBPF span below it): count it once
-    ids = {c["span"] for c in calls if c["span"]}
-    kept = [c for c in calls if not (c["parent"] in ids)]
-    model_calls.duplicates = len(calls) - len(kept)
+    # Nesting alone does not make two model spans the same invocation (an agent call can legitimately contain
+    # a fallback, a sub-model or a subagent call). Merge a nested call only with evidence it is the same request.
+    by_span = {c["span"]: c for c in calls if c["span"]}
+    kept, merged, distinct = [], 0, 0
+    for c in calls:
+        p = by_span.get(c["parent"])
+        if p is not None and same_invocation(p, c):
+            merged += 1; continue
+        distinct += p is not None
+        kept.append(c)
+    model_calls.duplicates, model_calls.nested_distinct = merged, distinct
     return kept
+
+def same_invocation(p, c):
+    """Parent and child model spans describe one request when all hold: different collectors (service), compatible
+    model names, child inside the parent's time window, and token counts equal or missing on one side."""
+    if p["svc"] == c["svc"]:
+        return False
+    m1, m2 = (str(x or "").split(":")[0].lower() for x in (p["model"], c["model"]))
+    if m1 and m2 and m1 != m2:
+        return False
+    if not (p["ts"] - 5e7 <= c["ts"] and c["te"] <= p["te"] + 5e7):
+        return False
+    t1, t2 = (p["inp"], p["out"]), (c["inp"], c["out"])
+    return t1 == t2 or t1 == (0, 0) or t2 == (0, 0)
 
 def attribute(recs):
     spans = {r["span"]: r for r in recs if r["kind"] == "span" and r["span"]}
@@ -235,7 +255,9 @@ def summarize(recs, out=print, energy=None):
     for k, (n, usd, unk) in sorted(tg.items(), key=lambda x: -x[1][1])[:10]:
         out(f"     {k:<50} {n:>3} calls  " + ("unknown" if unk == n else f"${usd:.5f}"))
     if getattr(model_calls, "duplicates", 0):
-        out(f"   ({model_calls.duplicates} duplicate observations of the same model call merged: a GenAI span nested directly under another)")
+        out(f"   ({model_calls.duplicates} duplicate observations merged: nested span from another collector, same model, same window, same or missing tokens)")
+    if getattr(model_calls, "nested_distinct", 0):
+        out(f"   ({model_calls.nested_distinct} nested model calls counted separately: different model, tokens, window or same collector)")
     if inferred_parent:
         out(f"   ({inferred_parent} parentless model events placed in their enclosing span by time: inferred)")
     for s in turns:  # Codex reports per-turn totals: cross-check the sum of per-call tokens

@@ -27,11 +27,43 @@ class Nvml(Collector):
         self.g = gpu.NVML()
     def sample(self, pids):
         out = []
-        for name, util, used, total, mw, procs in self.g.sample():
-            out.append(dict(device=name, vendor="NVIDIA", source=self.name, util_pct=util, mem_used=used, mem_total=total,
+        for (name, util, used, total, mw, procs), ident in zip(self.g.sample(), self.g.ids):
+            out.append(dict(device=name, vendor="NVIDIA", source=self.name, hwid=hwid(ident.get("pci"), ident.get("bus")), uuid=ident.get("uuid"), util_pct=util, mem_used=used, mem_total=total,
                             power_w=mw / 1000 if mw is not None else None,
                             proc={p: {"util_pct": sm, "mem": m} for p, (sm, m) in procs.items() if p in pids}))
         return out
+
+def hwid(pci, extra=None):
+    """Stable hardware key shared by collectors: PCI vendor:device (+ bus or LUID when known)."""
+    return f"pci:{pci[0]:04x}:{pci[1]:04x}" if pci else None
+
+def dxgi_adapters():
+    """LUID -> {name, pci (vendor, device)} from DXGI (Windows, no admin). Lets PDH's LUIDs be tied to NVML/PCI ids."""
+    class LUID(ctypes.Structure):
+        _fields_ = [("LowPart", ctypes.c_ulong), ("HighPart", ctypes.c_long)]
+    class DESC1(ctypes.Structure):
+        _fields_ = [("Description", ctypes.c_wchar * 128), ("VendorId", ctypes.c_uint), ("DeviceId", ctypes.c_uint), ("SubSysId", ctypes.c_uint),
+                    ("Revision", ctypes.c_uint), ("DedicatedVideoMemory", ctypes.c_size_t), ("DedicatedSystemMemory", ctypes.c_size_t),
+                    ("SharedSystemMemory", ctypes.c_size_t), ("AdapterLuid", LUID), ("Flags", ctypes.c_uint)]
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+    iid = GUID(0x770aae78, 0xf26f, 0x4dba, (ctypes.c_ubyte * 8)(0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87))  # IDXGIFactory1
+    fac = ctypes.c_void_p()
+    if ctypes.WinDLL("dxgi.dll").CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(fac)):
+        return {}
+    vt = lambda obj, i, *types: ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0][i])
+    out, i = {}, 0
+    while i < 16:
+        ad = ctypes.c_void_p()
+        if vt(fac, 12, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(fac, i, ctypes.byref(ad)):  # EnumAdapters1
+            break
+        d = DESC1()
+        if vt(ad, 10, ctypes.POINTER(DESC1))(ad, ctypes.byref(d)) == 0:  # GetDesc1
+            key = f"0x{d.AdapterLuid.HighPart & 0xFFFFFFFF:08X}_0x{d.AdapterLuid.LowPart:08X}"
+            out[key] = {"name": d.Description, "pci": (d.VendorId, d.DeviceId), "software": bool(d.Flags & 2)}
+        vt(ad, 2)(ad); i += 1  # Release
+    vt(fac, 2)(fac)
+    return out
 
 # ------------------------------------------------------------------ Windows, any vendor: PDH GPU counters
 class Pdh(Collector):
@@ -56,6 +88,10 @@ class Pdh(Collector):
                 self.c[k] = h
         if "eng" not in self.c:
             raise OSError("GPU Engine counters not present (pre-WDDM 2 driver?)")
+        try:
+            self.adapters = {k.upper(): v for k, v in dxgi_adapters().items()}
+        except OSError:
+            self.adapters = {}
         self.pdh.PdhCollectQueryData(self.q)
 
     def _array(self, h):
@@ -96,7 +132,8 @@ class Pdh(Collector):
         for luid, d in dev.items():
             for p in d["proc"].values():
                 p["util_pct"] = round(min(100.0, max(p.pop("_eng").values() or [0])), 1)
-            out.append(dict(device=f"adapter {luid}", vendor=None, source=self.name,
+            ad = self.adapters.get(luid.upper(), {})
+            out.append(dict(device=ad.get("name") or f"adapter {luid}", vendor=None, source=self.name, hwid=hwid(ad.get("pci")), luid=luid,
                             util_pct=round(min(100.0, max(d["eng"].values() or [0])), 1), mem_used=amem.get(luid), mem_total=None,
                             power_w=None, proc=d["proc"]))
         return out
@@ -116,8 +153,9 @@ class LinuxDrm(Collector):
         for dev in sorted(d for d in glob.glob("/sys/class/drm/card*/device") if re.fullmatch(r"card\d+", os.path.basename(os.path.dirname(d)))):
             vid = (open(f"{dev}/vendor").read().strip() if os.path.exists(f"{dev}/vendor") else "")
             drv = os.path.basename(os.path.realpath(f"{dev}/driver")) if os.path.exists(f"{dev}/driver") else "?"
+            did = (open(f"{dev}/device").read().strip() if os.path.exists(f"{dev}/device") else "")
             if dev not in [c[0] for c in self.cards]:
-                self.cards.append((dev, self.VENDORS.get(vid, vid), drv))
+                self.cards.append((dev, self.VENDORS.get(vid, vid), drv, (int(vid, 16), int(did, 16)) if vid and did else None))
         if not self.cards:
             raise OSError("no DRM devices")
         self.prev = {}
@@ -155,10 +193,10 @@ class LinuxDrm(Collector):
             util = max([100 * (eng[k] - pe.get(k, eng[k])) / (dt * 1e9) for k in eng] or [0])
             proc[pid] = {"util_pct": round(min(100.0, util), 1), "mem": mem or None}
             self.prev[pid] = (eng, now)
-        for dev, vendor, drv in self.cards:
+        for dev, vendor, drv, pci in self.cards:
             hw = (glob.glob(f"{dev}/hwmon/hwmon*") or [None])[0]
             pw = (_rd(f"{hw}/power1_average") or _rd(f"{hw}/power1_input")) if hw else None
-            out.append(dict(device=f"{vendor} {os.path.basename(os.path.dirname(dev))} ({drv})", vendor=vendor, source=f"gpu-{drv}",
+            out.append(dict(device=f"{vendor} {os.path.basename(os.path.dirname(dev))} ({drv})", vendor=vendor, source=f"gpu-{drv}", hwid=hwid(pci),
                             util_pct=_rd(f"{dev}/gpu_busy_percent"), mem_used=_rd(f"{dev}/mem_info_vram_used"),
                             mem_total=_rd(f"{dev}/mem_info_vram_total"), power_w=pw / 1e6 if pw is not None else None,
                             proc=proc))  # fdinfo is per DRM client; with one GPU it maps to this device

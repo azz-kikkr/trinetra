@@ -21,6 +21,10 @@ class _ProcUtil(ctypes.Structure):  # nvmlProcessUtilizationSample_t
     _fields_ = [("pid", ctypes.c_uint), ("timeStamp", ctypes.c_ulonglong), ("smUtil", ctypes.c_uint),
                 ("memUtil", ctypes.c_uint), ("encUtil", ctypes.c_uint), ("decUtil", ctypes.c_uint)]
 
+class _Pci(ctypes.Structure):  # nvmlPciInfo_t
+    _fields_ = [("busIdLegacy", ctypes.c_char * 16), ("domain", ctypes.c_uint), ("bus", ctypes.c_uint), ("device", ctypes.c_uint),
+                ("pciDeviceId", ctypes.c_uint), ("pciSubSystemId", ctypes.c_uint), ("busId", ctypes.c_char * 32)]
+
 class NVML:
     def __init__(self):
         name = "nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1"
@@ -36,6 +40,13 @@ class NVML:
                 buf = ctypes.create_string_buffer(96)
                 self.lib.nvmlDeviceGetName(h, buf, 96)
                 self.devs.append((h, buf.value.decode(errors="replace")))
+        self.ids = []  # stable hardware identity per device: PCI vendor/device id, bus id, UUID
+        for h, _ in self.devs:
+            pci, uuid = _Pci(), ctypes.create_string_buffer(96)
+            ok = (getattr(self.lib, "nvmlDeviceGetPciInfo_v3", None) or self.lib.nvmlDeviceGetPciInfo)(h, ctypes.byref(pci)) == 0
+            self.lib.nvmlDeviceGetUUID(h, uuid, 96)
+            self.ids.append({"pci": (pci.pciDeviceId & 0xFFFF, pci.pciDeviceId >> 16) if ok else None,
+                             "bus": pci.busId.decode(errors="replace") if ok else None, "uuid": uuid.value.decode(errors="replace") or None})
         self.last_ts = 0
 
     def sample(self):

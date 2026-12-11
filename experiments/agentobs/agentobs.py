@@ -49,6 +49,8 @@ def db():
     DB.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(DB, timeout=10, check_same_thread=False)
     c.executescript(SCHEMA)
+    if "hwid" not in {r[1] for r in c.execute("pragma table_info(gpu)")}:
+        c.execute("alter table gpu add column hwid text")
     if "verify_detail" not in {r[1] for r in c.execute("pragma table_info(task)")}:
         c.execute("alter table task add column verify_detail text")
     return c
@@ -312,13 +314,13 @@ class Sampler(threading.Thread):
                     utils = [v["util_pct"] for v in mine.values() if v.get("util_pct") is not None]
                     mems = [v["mem"] for v in mine.values() if v.get("mem") is not None]
                     pw = d.get("power_w")
-                    grows.append((self.task, now, f"{d['device']} [{d['source']}]", d.get("util_pct"), d.get("mem_used"), d.get("mem_total"),
+                    grows.append((self.task, now, f"{d['device']} [{d['source']}]", d.get("hwid"), d.get("util_pct"), d.get("mem_used"), d.get("mem_total"),
                                   int(pw * 1000) if pw is not None else None, round(sum(utils), 1) if utils else None,
                                   sum(1 for v in mine.values() if (v.get("util_pct") or 0) > 0 or (v.get("mem") or 0) > 2**20),
                                   sum(mems) if mems else None))
             self.gpu_s += time.perf_counter() - g0
             with _lock:
-                self.c.executemany("insert into gpu values (?,?,?,?,?,?,?,?,?,?)", grows)
+                self.c.executemany("insert into gpu(task_id,ts_ns,dev,hwid,util,mem_used,mem_total,power_mw,tree_sm,tree_on_gpu,tree_mem) values (?,?,?,?,?,?,?,?,?,?,?)", grows)
                 self.c.execute("insert into sample values (?,?,?,?,?)", (self.task, now, len(tree), cpu, rss))
                 self.c.executemany("insert into conn values (?,?,?,?,?,?,?,1) on conflict(task_id,pid,remote) do update set last_ns=excluded.last_ns, seen=seen+1, state=excluded.state", rows)
                 self.c.commit()
@@ -354,10 +356,48 @@ def run_in_copy(root, cmd):
             dst = Path(d) / f.relative_to(root); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(f, dst)
         t0 = time.perf_counter()
         try:
-            code = subprocess.run(cmd, shell=True, cwd=d, env=clean_env(), timeout=300, capture_output=True).returncode
+            r = subprocess.run(cmd, shell=True, cwd=d, env=clean_env(), timeout=300, capture_output=True)
+            code, tail = r.returncode, (r.stdout[-4096:] + r.stderr[-4096:]).decode(errors="replace")
         except subprocess.TimeoutExpired:
-            code = -9
-        return code, int((time.perf_counter() - t0) * 1000), len(files)
+            code, tail = -9, ""
+        return code, int((time.perf_counter() - t0) * 1000), len(files), test_counts(tail)  # counts only; output is not stored
+
+def test_counts(text):
+    """Number of tests run/passed/failed/skipped from common runners' summary lines (unittest, pytest, jest, go, cargo)."""
+    c = {}
+    for pat, key in ((r"Ran (\d+) tests?", "ran"), (r"(\d+) passed", "passed"), (r"(\d+) failed", "failed"), (r"(\d+) skipped", "skipped"),
+                     (r"skipped=(\d+)", "skipped"), (r"failures=(\d+)", "failed"), (r"Tests:\s+.*?(\d+) total", "ran"),
+                     (r"test result: \w+\. (\d+) passed", "passed")):
+        m = re.findall(pat, text)
+        if m:
+            c[key] = max(c.get(key, 0), sum(int(x) for x in m) if key != "ran" else max(int(x) for x in m))
+    if "ran" not in c and "passed" in c:
+        c["ran"] = c["passed"] + c.get("failed", 0)
+    return c
+
+CONFIG_GLOBS = ["conftest.py", "pytest.ini", "setup.cfg", "tox.ini", "pyproject.toml", "package.json", "jest.config.*", "vitest.config.*",
+                "Makefile", "Cargo.toml", ".github/*", "*/conftest.py"]
+
+def verdict(v, vexit):
+    """Strict outcome verdict. VERIFIED only when every independent signal agrees; anything weaker says why."""
+    b, bs, cl, cls_ = v["baseline_exit"], v.get("baseline_exits", [v["baseline_exit"]]), v.get("clean_exit"), v.get("clean_exits", [v.get("clean_exit")])
+    bt, ct = v.get("baseline_tests") or {}, v.get("clean_tests") or {}
+    if v.get("protected_changed"):
+        return "NOT VERIFIED: protected (test) files were modified or deleted by the agent"
+    if len(set(bs)) > 1 or len(set(cls_)) > 1:
+        return f"NOT VERIFIED: the check is unstable (baseline exits {bs}, after exits {cls_})"
+    if b == 0:
+        return "NOT VERIFIED: check already passed before the agent ran (it does not prove the change)"
+    if cl is None or vexit != 0 or cl != 0:
+        return "NOT VERIFIED: passes only in the agent's environment, not in a clean copy" if vexit == 0 and cl not in (0, None) else "FAILED: check does not pass"
+    if bt.get("ran") and ct.get("ran") is not None and ct["ran"] < bt["ran"]:
+        return f"NOT VERIFIED: fewer tests ran after the change ({ct['ran']} vs {bt['ran']} before)"
+    if ct.get("skipped", 0) > bt.get("skipped", 0):
+        return f"NOT VERIFIED: more tests skipped after the change ({ct.get('skipped')} vs {bt.get('skipped', 0)})"
+    where = "in a clean copy" if v.get("copied_files") else "(remote/external check: it does not use the local tree, so no clean-copy run)"
+    note = f"; REVIEW: test/build configuration changed: {', '.join(v['config_changed'][:4])}" if v.get("config_changed") else ""
+    tests = f", {ct.get('ran')} tests ran before and after" if ct.get("ran") and bt.get("ran") == ct.get("ran") else ""
+    return f"VERIFIED: check failed before and passes after {where} (stable over 2 runs each), protected files untouched{tests}{note}"
 
 # ---------------------------------------------------------------- commands
 def agent_env(task_id, project, agent, claude_auth="inherit"):
@@ -412,7 +452,9 @@ def cmd_run(a):
     vdet = {}
     if a.verify and a.cwd:  # baseline: the same check on the untouched tree, before the agent runs
         vdet["protected_before"] = protected_hashes(Path(a.cwd), a.protect)
-        vdet["baseline_exit"] = run_in_copy(Path(a.cwd), a.verify)[0]
+        vdet["config_before"] = protected_hashes(Path(a.cwd), CONFIG_GLOBS)
+        b1, b2 = run_in_copy(Path(a.cwd), a.verify), run_in_copy(Path(a.cwd), a.verify)  # twice: a flaky check proves nothing
+        vdet["baseline_exit"], vdet["baseline_exits"], vdet["baseline_tests"] = b1[0], [b1[0], b2[0]], b1[3]
     s0 = __import__("winproc").self_usage()
     p = subprocess.Popen(argv, env=env, cwd=a.cwd, stdin=subprocess.DEVNULL, shell=False)
     smp = Sampler(task_id, p.pid, ("ollama.exe", "ollama app.exe", "llama-server.exe") if a.ollama_proxy or agent == "ollama" or a.claude_auth.startswith("ollama") else ())
@@ -436,16 +478,15 @@ def cmd_run(a):
         after = protected_hashes(Path(a.cwd), a.protect); before = vdet.pop("protected_before")
         vdet["protected_n"] = len(before)
         vdet["protected_changed"] = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        cfg_after = protected_hashes(Path(a.cwd), CONFIG_GLOBS); cfg_before = vdet.pop("config_before")
+        vdet["config_changed"] = sorted(k for k in set(cfg_before) | set(cfg_after) if cfg_before.get(k) != cfg_after.get(k))
         try:
-            vdet["clean_exit"], vdet["clean_ms"], vdet["copied_files"] = run_in_copy(Path(a.cwd), a.verify)
+            c1, c2 = run_in_copy(Path(a.cwd), a.verify), run_in_copy(Path(a.cwd), a.verify)
+            vdet["clean_exit"], vdet["clean_ms"], vdet["copied_files"], vdet["clean_tests"] = c1
+            vdet["clean_exits"] = [c1[0], c2[0]]
         except RuntimeError as e:
-            vdet["clean_exit"] = None; vdet["clean_error"] = str(e)
-        b, cl, ch = vdet["baseline_exit"], vdet["clean_exit"], vdet["protected_changed"]
-        vdet["verdict"] = ("VERIFIED: check failed before, passes after in a clean copy, protected files untouched" if b != 0 and cl == 0 and not ch and vexit == 0
-                           else "NOT VERIFIED: protected (test) files were modified by the agent" if ch
-                           else "NOT VERIFIED: check already passed before the agent ran (it does not prove the change)" if b == 0
-                           else "NOT VERIFIED: passes only in the agent's environment, not in a clean copy" if vexit == 0 and cl != 0
-                           else "FAILED: check does not pass")
+            vdet["clean_exit"] = None; vdet["clean_exits"] = []; vdet["clean_error"] = str(e)
+        vdet["verdict"] = verdict(vdet, vexit)
     diff = None
     if a.cwd and (Path(a.cwd) / ".git").exists():
         diff = subprocess.run(["git", "diff", "--shortstat"], cwd=a.cwd, capture_output=True, text=True, timeout=30).stdout.strip()
@@ -625,7 +666,8 @@ def report(task_id=None):
         print(f"   independent check: baseline (before the agent) exit {vd.get('baseline_exit')}; clean copy (no agent env, {vd.get('copied_files')} files) exit "
               f"{vd.get('clean_exit')} in {vd.get('clean_ms')} ms; protected files changed by the agent: {vd.get('protected_changed') or 'none'} "
               f"of {vd.get('protected_n')}")
-        print(f"   verdict: {vd.get('verdict')}")
+        now_v = verdict(vd, t["verify_exit"]) if "baseline_exit" in vd else vd.get("verdict")
+        print(f"   verdict: {now_v}" + (f"   (stored at run time: {vd.get('verdict')})" if now_v != vd.get("verdict") else ""))
     ov = json.loads(t["overhead"] or "{}")
     print("\n  RESOURCES (observed, process tree of the agent, 1 s samples)")
     print(f"   peak processes {ov.get('peak_procs')}   peak working set {ov.get('peak_rss_mb')} MB   executables: {', '.join(ov.get('exes', []))}")
@@ -633,18 +675,19 @@ def report(task_id=None):
     print(f"   CPU time {last[0]:.1f} s" if last else "   no samples")
     print(f"   collectors: {', '.join(ov.get('collectors', [])) or 'none'}" + (f"; unavailable: {ov['collectors_unavailable']}" if ov.get("collectors_unavailable") else ""))
     fmt = lambda v, f, unit="": "unknown" if v is None else (f % v) + unit
-    # one physical GPU can appear through two collectors (NVML and Windows counters): match by memory in use
-    avgmem = {d: m for d, m in c.execute("select dev, avg(mem_used) from gpu where task_id=? and mem_used > 0 group by dev", (t["id"],))}
+    # one physical GPU can appear through two collectors (NVML and Windows counters): match by hardware id
+    # (PCI vendor:device from NVML / DXGI / sysfs). Ambiguous ids (two identical GPUs) are not merged.
+    ids = c.execute("select distinct dev, hwid from gpu where task_id=?", (t["id"],)).fetchall()
     same_as = {}
-    for d, m in avgmem.items():
-        if "[gpu-pdh]" in d:
-            match = [n for n, mn in avgmem.items() if "[gpu-pdh]" not in n and abs(mn - m) <= 0.25 * max(mn, m)]
-            if len(match) == 1:
+    for d, h in ids:
+        if h and "[gpu-pdh]" in d:
+            match = [n for n, hh in ids if hh == h and "[gpu-pdh]" not in n]
+            if len(match) == 1 and sum(1 for n, hh in ids if hh == h and "[gpu-pdh]" in n) == 1:
                 same_as[d] = match[0]
     for dev, in c.execute("select distinct dev from gpu where task_id=?", (t["id"],)).fetchall():
         if dev in same_as:
             r = c.execute("select avg(tree_sm), max(tree_mem) from gpu where task_id=? and dev=?", (t["id"], dev)).fetchone()
-            print(f"   {dev}: same GPU as {same_as[dev].split(' [')[0]} (matched by memory in use: inferred); device totals not counted twice; "
+            print(f"   {dev}: same GPU as {same_as[dev].split(' [')[0]} (same hardware id {dict(ids)[dev]}); device totals not counted twice; "
                   f"agent tree util avg {'unknown' if r[0] is None else '%.0f%%' % r[0]}, memory peak {'unknown' if not r[1] else '%.2f GiB' % (r[1] / 2**30)}")
             continue
         rows = c.execute("select util, mem_used, mem_total, power_mw, tree_sm, tree_on_gpu, tree_mem from gpu where task_id=? and dev=? order by ts_ns", (t["id"], dev)).fetchall()
@@ -727,6 +770,111 @@ def trinetra_history(c, t, exes):
         print(f"   {app:<12} → {what:<58} ↓{bi / 1024:,.0f} KiB ↑{bo / 1024:,.0f} KiB")
     print("   (cells cover the whole 5-minute period, so they may include the same app's other activity: inferred overlap)")
 
+# ---------------------------------------------------------------- unified report across sources
+def task_recs(c, t):
+    """All records for a task in attribution shape: tagged, Codex by time window, other collectors by trace id."""
+    end = t["end_ns"] or time.time_ns()
+    rows = c.execute("select * from record where task_id=?", (t["id"],)).fetchall()
+    rows += c.execute("select * from record where task_id is null and ts_ns between ? and ? and service like 'codex%'", (t["start_ns"], end)).fetchall()
+    tr = [r["trace_id"] for r in rows if r["trace_id"]]
+    if tr:
+        rows += c.execute("select * from record where task_id is null and service not like 'codex%%' and trace_id in (%s)" % ",".join("?" * len(set(tr))), list(set(tr))).fetchall()
+    return [dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"], parent=r["parent_id"],
+                 status=r["status"], a=json.loads(r["attrs"] or "{}")) for r in rows]
+
+def summary(hours):
+    import attrib
+    c = db(); c.row_factory = sqlite3.Row
+    since = time.time_ns() - int(hours * 3600e9)
+    tasks = c.execute("select * from task where start_ns >= ? order by start_ns", (since,)).fetchall()
+    allcalls, rows_out = [], []
+    joined_total = 0
+    for t in tasks:
+        recs = task_recs(c, t)
+        calls = attrib.model_calls(recs)
+        tagged = {r["span"] for r in recs if r["span"]} - {r["span_id"] for r in c.execute("select span_id from record where task_id is null and span_id is not null and trace_id in (select trace_id from record where task_id=?)", (t["id"],))}
+        remote_spans = [r for r in recs if r["span"] and r["span"] not in tagged]  # joined from another host's collector by trace id
+        joined_total += len(remote_spans)
+        ov = json.loads(t["overhead"] or "{}")
+        loop = any(str(r["a"].get("anthropic.custom_base_url")).lower() == "true" for r in recs) or "ollama-proxy" in {r["service"] for r in recs}
+        here = loop or any(x in " ".join(ov.get("exes", [])).lower() for x in ("ollama", "llama-server"))
+        for cl in calls:
+            b = cl["billing"][0]
+            cl["task"], cl["where"] = t["id"], ("cloud" if b in ("charged", "subscription") else
+                                                 "local: other host (its eBPF spans joined this trace)" if b == "local" and remote_spans else
+                                                 "local: this machine (loopback endpoint / local runner seen)" if b == "local" and here else "unknown")
+        allcalls += calls
+        vd = json.loads(t["verify_detail"] or "{}")
+        v = verdict(vd, t["verify_exit"]) if "baseline_exit" in vd else ("not run" if t["verify_exit"] is None else f"check exit {t['verify_exit']} (no baseline)")
+        e_j, _ = task_energy(c, t["id"])
+        rows_out.append((t, calls, v, e_j))
+    # browser AI answers (not tied to a task)
+    br = c.execute("select * from record where service='trinetra-browser' and ts_ns >= ?", (since,)).fetchall()
+    brecs = [dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"], parent=r["parent_id"],
+                  status=r["status"], a=json.loads(r["attrs"] or "{}")) for r in br]
+    bcalls = attrib.model_calls(brecs)
+    for cl in bcalls:
+        cl["task"], cl["where"] = None, "cloud (web app)"
+    allcalls += bcalls
+
+    W = 100
+    print("=" * W + f"\nAI ACTIVITY, last {hours:g} h   (observed unless marked inferred/estimated; unknown is never shown as 0)\n" + "=" * W)
+    print(f"\n  TASKS ({len(tasks)})  agent | model calls | tokens in/out | cost kind | outcome | acceptance | task energy")
+    for t, calls, v, e_j in rows_out:
+        kinds = sorted({cl["billing"][0] for cl in calls}) or ["no model calls"]
+        usd = [cl["cost"] for cl in calls if cl["cost"] is not None and cl["billing"][0] in ("charged", "subscription")]
+        money = (f"${sum(usd):.4f}" + (" est." if any(cl["how"] == "ESTIMATED" for cl in calls) else "")) if usd else ("$0 (local)" if kinds == ["local"] else "unknown" if calls else "—")
+        acc = {1: "accepted", 0: "rejected"}.get(t["accepted"], "pending")
+        print(f"   {t['id']} {t['name'][:34]:<34} {t['agent']:<7} {len(calls):>3} {sum(cl['inp'] for cl in calls):>8,}/{sum(cl['out'] for cl in calls):<6,} "
+              f"{'/'.join(kinds):<14} {money:<13} {v.split(':')[0]:<13} {acc:<8} {'%.0f J est.' % e_j if e_j else 'unknown'}")
+    print("\n  WHERE INFERENCE RAN")
+    g = {}
+    for cl in allcalls:
+        e = g.setdefault(cl["where"], [0, 0, 0]); e[0] += 1; e[1] += cl["inp"]; e[2] += cl["out"]
+    for k, (n, i, o) in sorted(g.items(), key=lambda x: -x[1][0]):
+        print(f"   {k:<58} {n:>4} calls  tokens in={i:,} out={o:,}" + ("  (tokens not visible to the extension)" if "web" in k else ""))
+    print("\n  COST")
+    attrib.cost_classes(allcalls, None, lambda l: print(l) if "local energy" not in l else None)
+    def grp(key, label):
+        d = {}
+        for cl in allcalls:
+            e = d.setdefault(key(cl), [0, 0.0, 0]); e[0] += 1; e[1] += cl["cost"] or 0; e[2] += cl["cost"] is None
+        print(f"   by {label}: " + "; ".join(f"{k} {n} calls " + ("unknown" if u == n else f"${v:.4f}" + (f"+{u} unknown" if u else "")) for k, (n, v, u) in sorted(d.items(), key=lambda x: -x[1][0])[:8]))
+    grp(lambda cl: cl["provider"], "provider"); grp(lambda cl: cl["model"], "model")
+    sessions = {cl["session"] for cl in allcalls if cl.get("session")}
+    print(f"   sessions/conversations seen: {len(sessions)} (ids hashed)")
+    print("\n  BROWSER AI (extension; metadata only)")
+    if bcalls:
+        d = {}
+        for cl in bcalls:
+            e = d.setdefault(cl["model"].split(" (")[0], [0, 0, 0, 0.0]); e[0] += 1; e[1] += not cl["ok"]; e[2] += cl["attempt"] > 1; e[3] += (cl["te"] - cl["ts"]) / 1e9
+        for k, (n, f, r, s) in d.items():
+            print(f"   {k:<10} {n} answers, {f} failed, {r} regenerated/retried, mean answer time {s / n:.1f} s")
+    else:
+        print("   no browser answers received in this window (extension not loaded, or not granted access)")
+    print("\n  TRACES")
+    print(f"   {sum(1 for _, calls, _, _ in rows_out if calls)} tasks with model calls; {joined_total} spans from eBPF (OBI) joined to agent traces by W3C trace id")
+    print("\n  OUTCOMES")
+    vs = [v.split(":")[0] for _, _, v, _ in rows_out]
+    print("   " + ", ".join(f"{k}: {vs.count(k)}" for k in sorted(set(vs))) + f";  user acceptance: {sum(1 for t in tasks if t['accepted'] == 1)} accepted, "
+          f"{sum(1 for t in tasks if t['accepted'] == 0)} rejected, {sum(1 for t in tasks if t['accepted'] is None)} pending")
+    print("\n  NETWORK (Trinetra's own capture, read-only; 5-minute cells; app -> AI service)")
+    h = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "app.trinetra.desktop" / "history.sqlite"
+    try:
+        with closing(sqlite3.connect(f"file:{h}?mode=ro", uri=True, timeout=5)) as hc:
+            rows = hc.execute("select a, b, sum(bytes_in), sum(bytes_out), max(observed) from cells where kind='as' and start >= ? and "
+                              "(b like '%ChatGPT%' or b like '%Claude%' or b like '%Gemini%' or b like '%OpenAI%' or b like '%Anthropic%' or b like '%Copilot%') "
+                              "group by a, b order by 3+4 desc limit 12", (since // 10**9,)).fetchall()
+        agg = {}
+        for a_, b_, bi, bo, ob in rows:
+            b_ = re.sub(r"^[0-9a-f-]{36}\.frame\.", "*.frame.", b_)
+            e = agg.setdefault((a_, b_), [0, 0, 0]); e[0] += bi; e[1] += bo; e[2] = max(e[2], ob)
+        for (a_, b_), (bi, bo, ob) in agg.items():
+            print(f"   {a_:<28} -> {b_:<14} down {bi / 2**20:7.1f} MiB  up {bo / 2**20:6.1f} MiB  [{'seen in the connection' if ob else 'inferred'}]")
+    except sqlite3.Error as e:
+        print(f"   Trinetra history unavailable: {e}")
+    print("=" * W)
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -739,6 +887,7 @@ def main():
     s = sub.add_parser("serve"); s.add_argument("--ollama-proxy", action="store_true"); s.add_argument("--capture-content", action="store_true")
     ac = sub.add_parser("accept"); ac.add_argument("task_id"); ac.add_argument("verdict", choices=["yes", "no"]); ac.add_argument("--note")
     rp = sub.add_parser("report"); rp.add_argument("task_id", nargs="?")
+    sm = sub.add_parser("summary"); sm.add_argument("--hours", type=float, default=48)
     a = ap.parse_args()
     if a.cmd_name == "run":
         a.protect = a.protect or ["test_*", "*_test.*", "tests/*", "*.test.*"]
@@ -750,6 +899,8 @@ def main():
         cmd_serve(a)
     elif a.cmd_name == "accept":
         cmd_accept(a)
+    elif a.cmd_name == "summary":
+        summary(a.hours)
     else:
         report(a.task_id)
 
