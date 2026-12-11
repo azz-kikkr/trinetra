@@ -281,8 +281,8 @@ class Sampler(threading.Thread):
         self.w, self.task, self.root, self.names = winproc, task_id, root_pid, {n.lower() for n in watch_names}
         self.stop_ev, self.c, self.tick_s, self.ticks = threading.Event(), db(), 0.0, 0
         self.peak, self.cpu_first, self.cpu_last = {"procs": 0, "rss": 0, "exes": set()}, {}, {}
-        import gpu
-        self.nvml, self.gpu_s = gpu.open_nvml(), 0.0
+        import hw
+        (self.hw, self.hw_missing), self.gpu_s = hw.detect(), 0.0
 
     def run(self):
         while not self.stop_ev.wait(1.0) and self.ticks < MAX_SAMPLES:
@@ -301,11 +301,20 @@ class Sampler(threading.Thread):
             rows = [(self.task, pid, procs.get(pid, (0, "?"))[1], remote, st, now, now) for pid, st, _, remote in self.w.tcp_connections()
                     if pid in tree and not remote.startswith(("0.0.0.0", "[::]")) and (not remote.startswith(("127.", "[::1]")) or remote.endswith((":11434", ":11435")))]
             g0 = time.perf_counter(); grows = []
-            for name, util, used, total, mw, procs_g in (self.nvml.sample() if self.nvml else []):
-                mine = {p: v for p, v in procs_g.items() if p in tree}
-                mems = [m for _, m in mine.values() if m is not None]
-                grows.append((self.task, now, name, util, used, total, mw, sum(sm or 0 for sm, _ in mine.values()) if mine else None,
-                              len(mine), sum(mems) if mems else None))
+            for col in self.hw:
+                try:
+                    devs = col.sample(tree)
+                except Exception:  # a collector failing mid-run becomes a gap (unknown), not a crash
+                    continue
+                for d in devs:
+                    mine = {p: v for p, v in d["proc"].items() if p in tree}
+                    utils = [v["util_pct"] for v in mine.values() if v.get("util_pct") is not None]
+                    mems = [v["mem"] for v in mine.values() if v.get("mem") is not None]
+                    pw = d.get("power_w")
+                    grows.append((self.task, now, f"{d['device']} [{d['source']}]", d.get("util_pct"), d.get("mem_used"), d.get("mem_total"),
+                                  int(pw * 1000) if pw is not None else None, round(sum(utils), 1) if utils else None,
+                                  sum(1 for v in mine.values() if (v.get("util_pct") or 0) > 0 or (v.get("mem") or 0) > 2**20),
+                                  sum(mems) if mems else None))
             self.gpu_s += time.perf_counter() - g0
             with _lock:
                 self.c.executemany("insert into gpu values (?,?,?,?,?,?,?,?,?,?)", grows)
@@ -444,6 +453,7 @@ def cmd_run(a):
           "otlp_requests": ing.stats["requests"], "otlp_records": ing.stats["records"], "otlp_bytes": ing.stats["bytes"],
           "otlp_rejected": ing.stats["rejected"], "otlp_handle_ms_mean": round(1000 * ing.stats["handle_s"] / max(1, ing.stats["requests"]), 2),
           "by_kind": ing.stats["by_kind"], "short_spans_rolled_up": ing.stats.get("rolled_up", 0), "encodings": {k: ing.stats.get(k, 0) for k in ("json", "protobuf")}, "sampler_ticks": smp.ticks, "sampler_ms_mean": round(1000 * smp.tick_s / max(1, smp.ticks), 1), "gpu_sample_ms_mean": round(1000 * smp.gpu_s / max(1, smp.ticks), 2),
+          "collectors": [c.name for c in smp.hw], "collectors_unavailable": smp.hw_missing,
           "peak_procs": smp.peak["procs"], "peak_rss_mb": round(smp.peak["rss"] / 2**20, 1), "exes": sorted(smp.peak["exes"])}
     if "last_error" in ing.stats:
         ov["last_error"] = ing.stats["last_error"]
@@ -595,7 +605,7 @@ def report(task_id=None):
         print("   no per-call cost in this agent's telemetry: tokens are observed, dollar cost is not reported (see COST ATTRIBUTION for a labelled estimate)")
     print("\n  COST ATTRIBUTION")
     import attrib
-    attrib.summarize([dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"],
+    attrib.summarize(energy=task_energy(c, t["id"]), recs=[dict(kind=r["kind"], name=r["name"], service=r["service"], ts=r["ts_ns"], te=r["end_ns"], span=r["span_id"],
                            parent=r["parent_id"], status=r["status"], a=A(r)) for r in allrec])
     print("\n  OUTCOME")
     print(f"   agent exit: {t['exit_code']}   verification: {t['verify_cmd'] or '—'} -> "
@@ -613,15 +623,22 @@ def report(task_id=None):
     print(f"   peak processes {ov.get('peak_procs')}   peak working set {ov.get('peak_rss_mb')} MB   executables: {', '.join(ov.get('exes', []))}")
     last = c.execute("select cpu_s from sample where task_id=? order by ts_ns desc limit 1", (t["id"],)).fetchone()
     print(f"   CPU time {last[0]:.1f} s" if last else "   no samples")
-    g = c.execute("select dev, count(*), avg(util), max(util), max(mem_used), max(mem_total), avg(power_mw), max(power_mw), max(tree_on_gpu), max(tree_sm), max(tree_mem) "
-                  "from gpu where task_id=? group by dev", (t["id"],)).fetchall()
-    for dev, n, au, mu, mm, mt, ap, mp, on, asm, tm in g:
-        print(f"   GPU {dev} (NVML, {n} samples): util avg {au:.0f}% / max {mu}%, memory peak {mm / 2**30:.2f} of {mt / 2**30:.1f} GiB, "
-              f"power avg {ap / 1000:.1f} W / max {mp / 1000:.1f} W (whole device, observed)")
-        print(f"     agent tree on GPU: up to {on} processes" + (f", SM share up to {asm}%" if asm else f", per-process SM share reported as 0 while the device was {au:.0f}% busy: not credible on this driver, unknown" if asm == 0 and au and on else ", per-process SM share not reported")
-              + (f", memory {tm / 2**30:.2f} GiB" if tm else ", per-process memory not reported by the driver (Windows WDDM): unknown"))
-    if not g:
-        print("   GPU: no NVML samples (no NVIDIA GPU or driver library): unknown")
+    print(f"   collectors: {', '.join(ov.get('collectors', [])) or 'none'}" + (f"; unavailable: {ov['collectors_unavailable']}" if ov.get("collectors_unavailable") else ""))
+    fmt = lambda v, f, unit="": "unknown" if v is None else (f % v) + unit
+    for dev, in c.execute("select distinct dev from gpu where task_id=?", (t["id"],)).fetchall():
+        rows = c.execute("select util, mem_used, mem_total, power_mw, tree_sm, tree_on_gpu, tree_mem from gpu where task_id=? and dev=? order by ts_ns", (t["id"], dev)).fetchall()
+        U = [r[0] for r in rows if r[0] is not None]; P = [r[3] for r in rows if r[3] is not None]; TS = [r[4] for r in rows if r[4] is not None]
+        TM = [r[6] for r in rows if r[6] is not None]; M = [r[1] for r in rows if r[1] is not None]
+        if not U and not P and not TS and not TM and not any(M):
+            continue
+        e_j = sum(P) / 1000 if P else None  # 1 s samples: sum of watts = joules (observed, whole device)
+        share = [min(1.0, r[4] / r[0]) for r in rows if r[4] is not None and r[0]]
+        e_tree = sum(r[3] / 1000 * min(1.0, r[4] / r[0]) for r in rows if r[3] is not None and r[4] is not None and r[0]) if P and share else None
+        print(f"   {dev}: {len(rows)} samples; device util avg {fmt(sum(U) / len(U) if U else None, '%.0f', '%')}, memory peak {fmt(max(M) / 2**30 if M else None, '%.2f', ' GiB')}, "
+              f"power avg {fmt(sum(P) / len(P) / 1000 if P else None, '%.1f', ' W')}, device energy {fmt(e_j, '%.0f', ' J')} (observed)")
+        print(f"     agent tree: util avg {fmt(sum(TS) / len(TS) if TS else None, '%.0f', '%')}, memory peak {fmt(max(TM) / 2**30 if TM else None, '%.2f', ' GiB')}"
+              + (f", energy share {e_tree:.0f} J (inferred: device energy x tree/device utilisation)" if e_tree is not None else ""))
+
     print("\n  NETWORK (observed TCP endpoints of those processes; names from this machine's DNS cache)")
     names = dns_cache()
     conns = c.execute("select exe, remote, min(first_ns) f, max(last_ns) l, sum(seen) s from conn where task_id=? group by exe, remote order by s desc", (t["id"],)).fetchall()
@@ -642,6 +659,23 @@ def report(task_id=None):
           f"{ov.get('otlp_bytes', 0) / 1024:.0f} KiB ({ov.get('encodings')}), mean {ov.get('otlp_handle_ms_mean')} ms per request, rejected {ov.get('otlp_rejected')} {ov.get('by_kind')}; "
           f"sampler {ov.get('sampler_ticks')} ticks × {ov.get('sampler_ms_mean')} ms (GPU part {ov.get('gpu_sample_ms_mean')} ms)" + (f"; last error {ov['last_error']}" if ov.get("last_error") else ""))
     print("=" * 96)
+
+def task_energy(c, task_id):
+    """(joules, how) for the agent tree on power-reporting devices, or (None, reason)."""
+    rows = c.execute("select dev, util, power_mw, tree_sm from gpu where task_id=? and power_mw is not null", (task_id,)).fetchall()
+    if not rows:
+        return (None, "no device reports power here (CPU energy needs root on Linux; Windows CPU energy not available)")
+    dev_j = sum(r[2] for r in rows) / 1000
+    pdh = {}
+    for r in c.execute("select ts_ns, tree_sm from gpu where task_id=? and tree_sm is not null", (task_id,)):
+        pdh[r[0]] = max(pdh.get(r[0], 0), r[1])
+    tree_j = 0.0; n = 0
+    for ts, dev, util, mw in c.execute("select ts_ns, dev, util, power_mw from gpu where task_id=? and power_mw is not null", (task_id,)):
+        if util and ts in pdh:
+            tree_j += mw / 1000 * min(1.0, pdh[ts] / util); n += 1
+    if n and tree_j > 0:
+        return (tree_j, f"GPU only, agent-tree share of measured device power by utilisation: inferred; device total {dev_j:,.0f} J")
+    return (dev_j, "GPU only, whole device during the task (includes other processes)")
 
 def trinetra_history(c, t, exes):
     """What Trinetra itself observed for these executables (its history.sqlite, opened read-only)."""

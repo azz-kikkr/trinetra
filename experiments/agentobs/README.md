@@ -40,5 +40,10 @@ python bench_overhead.py      # receiver and sampler overhead on synthetic load
 - **Verification:** `--verify` runs the check on the untouched tree first (baseline), again after the agent in a clean
   copy with a minimal environment, and hashes `--protect` files (default: test files) before and after. Only
   "failed before, passes in a clean copy, tests untouched" is reported as VERIFIED.
-- **GPU** (`gpu.py`): NVIDIA NVML via ctypes, whole-device utilisation, memory and power each second. Per-process
-  figures are shown only when the driver reports them (Windows WDDM does not).
+- **Hardware** (`hw.py`): collectors are detected at start; missing ones are listed with the reason and their
+  values stay unknown. Windows: GPU performance counters (any vendor, per process) and NVML if an NVIDIA driver
+  is present. Linux: amdgpu/i915/xe sysfs, DRM fdinfo per process, NVML if present, RAPL if readable. macOS:
+  IOAccelerator statistics (untested). No vendor library is required.
+- **Cost kinds:** actually charged (pay-per-use keys), API-equivalent (covered by a subscription; not a charge),
+  local inference (energy from measured device power, agent share inferred by utilisation; priced only if you set
+  `electricity.usd_per_kwh` in `prices.json`), unknown.

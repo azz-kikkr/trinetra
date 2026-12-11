@@ -23,6 +23,25 @@ def local_model(a):
     """Claude Code pointed at a non-Anthropic endpoint (e.g. Ollama) with a non-Claude model."""
     return str(a.get("anthropic.custom_base_url")).lower() == "true" and not str(a.get("model", "")).startswith("claude")
 
+def billing(a, c):
+    """How a call is paid for, from the agent's own attributes. Returns (class, detail).
+    charged: pay-per-use API key, the cost is (or estimates) a real charge
+    subscription: a plan covers it; the dollar figure is only an API-equivalent value
+    local: runs on this machine; no API charge, energy is accounted separately
+    unknown: cannot tell (e.g. a third-party gateway)"""
+    if c["how"].startswith("local"):
+        return ("local", "local model")
+    if a.get("anthropic.plan"):
+        return ("subscription", f"Claude plan {a['anthropic.plan']}")
+    am = str(a.get("auth_mode") or "").lower()
+    if am:
+        return ("subscription", "ChatGPT sign-in") if "chatgpt" in am else ("charged", f"auth {a['auth_mode']}") if "key" in am else ("unknown", f"auth {a['auth_mode']}")
+    if str(a.get("anthropic.custom_base_url")).lower() == "true":
+        return ("unknown", "custom gateway")
+    if a.get("anthropic.provider") in ("firstParty", "bedrock", "vertex", "foundry"):
+        return ("charged", f"API key ({a['anthropic.provider']})")
+    return ("unknown", "billing mode not reported")
+
 def num(v):
     try:
         return int(float(v))
@@ -58,7 +77,7 @@ def model_calls(recs):
                      out=num(a.get("gen_ai.usage.output_tokens")), cached=0, cost=0.0, how="local ($0 API)", attempt=1,
                      ok='"code": 2' not in (r["status"] or ""), qs=None)
         if c:
-            c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id"))
+            c.update(span=r["span"], parent=r["parent"], svc=r["service"], prompt=a.get("prompt.id"), billing=billing(a, c))
             calls.append(c)
     return calls
 
@@ -111,7 +130,37 @@ def attribute(recs):
         by_agent[c["agent"]] = c
     return calls, tools, inferred_parent, turns
 
-def summarize(recs, out=print):
+def cost_classes(calls, energy=None, out=print):
+    """Separate real charges, API-equivalent values, subscriptions and local energy. Unknown stays unknown."""
+    tot = {}
+    for c in calls:
+        cls, det = c["billing"]
+        e = tot.setdefault(cls, {"n": 0, "usd": 0.0, "unknown": 0, "detail": set(), "est": False})
+        e["n"] += 1; e["detail"].add(det)
+        if c["cost"] is None:
+            e["unknown"] += 1
+        else:
+            e["usd"] += c["cost"]; e["est"] |= c["how"] == "ESTIMATED"
+    label = {"charged": "actually charged (pay-per-use)", "subscription": "API-equivalent value (covered by subscription; not a charge)",
+             "local": "local inference (no API charge)", "unknown": "billing unknown"}
+    out("   cost by kind:")
+    for cls in ("charged", "subscription", "local", "unknown"):
+        if cls in tot:
+            e = tot[cls]
+            amt = "—" if cls == "local" else (f"${e['usd']:.5f}" + (" ESTIMATED" if e["est"] else "") + (f" + {e['unknown']} calls unknown" if e["unknown"] else "")) if e["n"] > e["unknown"] else "unknown"
+            out(f"     {label[cls]:<62} {e['n']:>3} calls  {amt}   [{'; '.join(sorted(e['detail']))}]")
+    if "subscription" in tot:
+        out("     subscription fee itself: not apportioned (no plan price configured): unknown per task")
+    if not any(c["billing"][0] == "charged" for c in calls):
+        out("     actually charged: $0 observed for model calls in this task")
+    if energy is not None:
+        j, how = energy
+        price = (json.loads((Path(__file__).with_name("prices.json")).read_text(encoding="utf-8")).get("electricity") or {}).get("usd_per_kwh")
+        kwh = j / 3.6e6 if j is not None else None
+        out(f"     local energy: {'unknown' if j is None else f'{j:,.0f} J = {kwh * 1000:.3f} Wh'} ({how}); "
+            + ("cost unknown (no electricity tariff in prices.json)" if price is None or kwh is None else f"${kwh * price:.6f} at ${price}/kWh"))
+
+def summarize(recs, out=print, energy=None):
     calls, tools, inferred_parent, turns = attribute(recs)
     if not calls:
         out("   no model calls"); return
@@ -121,7 +170,8 @@ def summarize(recs, out=print):
     if ign:
         out(f"   note: the agent reported ${ign:.5f} for calls to a local model; that is its own price table applied to a non-Claude model, not a cost (ignored)")
     total = sum(c["cost"] for c in known)
-    out(f"   {len(calls)} model calls, total ${total:.5f} ({', '.join(hows)})" + (f"; {len(calls) - len(known)} calls with unknown cost not included" if len(known) < len(calls) else ""))
+    cost_classes(calls, energy, out)
+    out(f"   {len(calls)} model calls, dollar figures total ${total:.5f} ({', '.join(hows)})" + (f"; {len(calls) - len(known)} calls with unknown cost not included" if len(known) < len(calls) else ""))
     def group(key, label):
         g = {}
         for c in calls:
