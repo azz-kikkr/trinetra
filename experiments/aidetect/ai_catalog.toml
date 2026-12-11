@@ -1,0 +1,68 @@
+# Hosts and local engines treated as AI services by the detector. Suffix match on the host name.
+# kind: web (chat web app), api (programmatic API), local (inference engine; matched by listening process or port)
+
+[[host]]
+service = "ChatGPT"
+kind = "web"
+domains = ["chatgpt.com", "chat.openai.com"]
+[[host]]
+service = "Claude"
+kind = "web"
+domains = ["claude.ai"]
+[[host]]
+service = "Gemini"
+kind = "web"
+domains = ["gemini.google.com"]
+[[host]]
+service = "Copilot"
+kind = "web"
+domains = ["copilot.microsoft.com"]
+[[host]]
+service = "Perplexity"
+kind = "web"
+domains = ["perplexity.ai"]
+[[host]]
+service = "Le Chat"
+kind = "web"
+domains = ["chat.mistral.ai"]
+[[host]]
+service = "DeepSeek"
+kind = "web"
+domains = ["chat.deepseek.com"]
+[[host]]
+service = "Grok"
+kind = "web"
+domains = ["grok.com"]
+[[host]]
+service = "OpenAI API"
+kind = "api"
+domains = ["api.openai.com", "openai.azure.com"]
+[[host]]
+service = "Anthropic API"
+kind = "api"
+domains = ["api.anthropic.com"]
+[[host]]
+service = "Gemini API"
+kind = "api"
+domains = ["generativelanguage.googleapis.com", "aiplatform.googleapis.com"]
+[[host]]
+service = "Other AI API"
+kind = "api"
+domains = ["api.mistral.ai", "api.groq.com", "openrouter.ai", "api.deepseek.com", "api.together.xyz", "api.fireworks.ai", "api.cohere.com", "api.perplexity.ai", "api.x.ai"]
+
+[[local]]
+service = "Ollama"
+process = ["ollama", "ollama-exp"]
+ports = [11434]
+[[local]]
+service = "LM Studio"
+process = ["lm studio", "lms"]
+ports = [1234]
+[[local]]
+service = "llama.cpp"
+process = ["llama-server"]
+ports = [8080]
+[[local]]
+service = "vLLM"
+process = ["vllm"]
+ports = [8000]
