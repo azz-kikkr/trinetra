@@ -59,7 +59,7 @@ def db():
 REDACT = re.compile(r"(prompt|content|message|output|result|response|completion|instruction|tool_parameters|tool_input|input\.value|"
                     r"output\.value|arguments|command|body|text|query|stdin|stdout|stderr|diff|file_path|cwd|url\.full|url\.query|"
                     r"http\.url|db\.statement|db\.query|header|cookie|authorization|token$|secret|password|api_key)", re.I)
-KEEP = re.compile(r"(_length|_count|_bytes|\.id$|_id$|_tokens$|input_tokens|output_tokens|\.name$|_name$|role|query_source|"
+KEEP = re.compile(r"(content_type$|_length|_count|_bytes|\.id$|_id$|_tokens$|input_tokens|output_tokens|\.name$|_name$|role|query_source|"
                   r"finish_reason|stop_reason|\.model$|status_code)", re.I)
 IDENTITY = re.compile(r"(user\.email|user\.account_uuid|user\.id|organization\.id|account|email|host\.name|terminal\.type)", re.I)
 

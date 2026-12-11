@@ -6,7 +6,7 @@
   "permissions": ["webRequest"],
   "host_permissions": [
     "*://chatgpt.com/*", "*://chat.openai.com/*", "*://claude.ai/*", "*://gemini.google.com/*",
-    "http://127.0.0.1:4318/*"
+    "http://127.0.0.1/*"
   ],
   "background": { "service_worker": "background.js", "scripts": ["classify.js", "background.js"] },
   "incognito": "not_allowed",

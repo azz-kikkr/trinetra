@@ -9,6 +9,7 @@ const HOSTS = ["*://chatgpt.com/*", "*://chat.openai.com/*", "*://claude.ai/*", 
 const MAX_PENDING = 500, MAX_QUEUE = 1000;
 const pending = new Map();   // requestId -> metadata (bounded)
 let queue = [];              // spans waiting for export (bounded)
+const recent = [];  // diagnostics: last 50 AI-site requests, templated path only, memory only, never exported
 const stats = { answers: 0, other: 0, exported: 0, export_failures: 0, dropped: 0 };
 
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -39,6 +40,7 @@ async function finish(d, error) {
   pending.delete(d.requestId);
   const dur = d.timeStamp - p.t0;
   const c = classify(p.method, p.url, p.ctype, dur);
+  if (c) { recent.push({ host: c.host, method: p.method, path: c.tmpl, type: (p.ctype || "").split(";")[0], status: d.statusCode || p.status || 0, err: error || undefined, ms: Math.round(dur), kind: c.kind }); if (recent.length > 50) recent.shift(); }
   if (!c || c.kind === "other") { stats.other++; return; }
   stats.answers++;
   const status = d.statusCode || p.status || 0;
@@ -53,6 +55,10 @@ async function finish(d, error) {
   if (p.ctype) a.push(attr("http.response.content_type", p.ctype.split(";")[0]));
   const conv = await h(c.conv); if (conv) a.push(attr("gen_ai.conversation.id", conv));
   a.push(attr("trinetra.tab", await h("tab" + p.tab)));
+  // A client that closes a stream after the last chunk shows up as an aborted request. With a 2xx response
+  // already received that is a completed answer, not a failure; any other error stays a failure.
+  const closedByPage = error && /ABORT/i.test(error) && p.status >= 200 && p.status < 300;
+  if (closedByPage) { a.push(attr("trinetra.stream_end", "closed by the page after a " + p.status + " response")); error = null; }
   if (error) a.push(attr("error.type", error));
   queue.push({ traceId: hex(16), spanId: hex(8), name: `chat ${c.app}`, kind: 3,
     startTimeUnixNano: String(BigInt(Math.round(p.t0 * 1e3)) * 1000n), endTimeUnixNano: String(BigInt(Math.round(d.timeStamp * 1e3)) * 1000n),
