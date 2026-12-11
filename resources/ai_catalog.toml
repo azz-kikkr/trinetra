@@ -1,0 +1,104 @@
+# AI services recognised by the AI activity engine (src/backend/ai). Host rules match the connection's host
+# name (TLS/QUIC SNI or DNS answer) by suffix. kind: web (chat web app), api (programmatic API).
+# Local engines match the listening process (this machine) or the port. A port alone identifies an engine
+# on another machine only when `distinctive = true`; 8080/8000 are too common to mean AI by themselves.
+
+[[host]]
+service = "ChatGPT"
+provider = "OpenAI"
+kind = "web"
+domains = ["chatgpt.com", "chat.openai.com"]
+[[host]]
+service = "Claude"
+provider = "Anthropic"
+kind = "web"
+domains = ["claude.ai"]
+[[host]]
+service = "Gemini"
+provider = "Google"
+kind = "web"
+domains = ["gemini.google.com"]
+[[host]]
+service = "Copilot"
+provider = "Microsoft"
+kind = "web"
+domains = ["copilot.microsoft.com"]
+[[host]]
+service = "Perplexity"
+provider = "Perplexity"
+kind = "web"
+domains = ["perplexity.ai"]
+[[host]]
+service = "Le Chat"
+provider = "Mistral"
+kind = "web"
+domains = ["chat.mistral.ai"]
+[[host]]
+service = "DeepSeek"
+provider = "DeepSeek"
+kind = "web"
+domains = ["chat.deepseek.com"]
+[[host]]
+service = "Grok"
+provider = "xAI"
+kind = "web"
+domains = ["grok.com"]
+[[host]]
+service = "OpenAI API"
+provider = "OpenAI"
+kind = "api"
+domains = ["api.openai.com", "openai.azure.com"]
+[[host]]
+service = "Anthropic API"
+provider = "Anthropic"
+kind = "api"
+domains = ["api.anthropic.com"]
+[[host]]
+service = "Gemini API"
+provider = "Google"
+kind = "api"
+domains = ["generativelanguage.googleapis.com", "aiplatform.googleapis.com"]
+[[host]]
+service = "Mistral API"
+provider = "Mistral"
+kind = "api"
+domains = ["api.mistral.ai"]
+[[host]]
+service = "Groq API"
+provider = "Groq"
+kind = "api"
+domains = ["api.groq.com"]
+[[host]]
+service = "OpenRouter"
+provider = "OpenRouter"
+kind = "api"
+domains = ["openrouter.ai"]
+[[host]]
+service = "DeepSeek API"
+provider = "DeepSeek"
+kind = "api"
+domains = ["api.deepseek.com"]
+[[host]]
+service = "Other AI API"
+provider = "other"
+kind = "api"
+domains = ["api.together.xyz", "api.fireworks.ai", "api.cohere.com", "api.perplexity.ai", "api.x.ai"]
+
+[[local]]
+service = "Ollama"
+process = ["ollama", "ollama-exp", "ollama app"]
+ports = [11434]
+distinctive = true
+[[local]]
+service = "LM Studio"
+process = ["lm studio", "lms"]
+ports = [1234]
+distinctive = true
+[[local]]
+service = "llama.cpp"
+process = ["llama-server"]
+ports = [8080]
+[[local]]
+service = "vLLM"
+process = ["vllm"]
+ports = [8000]

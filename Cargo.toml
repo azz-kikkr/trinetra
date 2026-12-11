@@ -138,6 +138,10 @@ license = "MIT"
 
 #───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+[features]
+# AI activity engine (experimental/ai-observability only; see src/backend/ai)
+ai = []
+
 [workspace.dependencies]
 etherparse = "0.21.0"
 pcap = "2.5.0"

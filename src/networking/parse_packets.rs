@@ -118,6 +118,17 @@ pub fn parse_packets(
                     crate::backend::packets::tap(&packet.header, &packet.data, link_type);
                 }
                 if let Some(parsed) = ParsedPacket::from_bytes(&packet.data, link_type) {
+                    // AI activity engine tap: bounded header copy, never blocks (see backend::ai)
+                    #[cfg(feature = "ai")]
+                    if matches!(cs, CaptureSource::Device(_)) {
+                        let src = parsed.net_info.src_ip;
+                        crate::backend::ai::tap(
+                            &packet.header,
+                            &packet.data,
+                            crate::backend::packets::link_dlt(link_type),
+                            cs.get_addresses().iter().any(|a| a.addr == src),
+                        );
+                    }
                     #[allow(clippy::useless_conversion)]
                     let secs = i64::from(packet.header.ts.tv_sec);
                     #[allow(clippy::useless_conversion)]

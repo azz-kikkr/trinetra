@@ -11,6 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod accounting;
+#[cfg(feature = "ai")]
+pub mod ai;
 pub mod activity;
 pub mod atlas;
 pub mod browser;
@@ -457,6 +459,8 @@ impl Monitor {
             None => (None, None),
         };
         packets::init(data_dir.clone());
+        #[cfg(feature = "ai")]
+        ai::init(data_dir.clone());
         // interface byte counters: independent of capture, its own thread and database
         accounting::start(data_dir.clone());
         let (history, history_error) = match data_dir.map(|d| d.join("history.sqlite")) {
@@ -546,6 +550,13 @@ impl Monitor {
             }
         }
         snapshot
+    }
+
+    /// AI activity engine state (None when built without the `ai` feature or not started).
+    #[cfg(feature = "ai")]
+    #[must_use]
+    pub fn ai(&self) -> Option<ai::Snapshot> {
+        ai::snapshot()
     }
 
     /// Writes the open history bucket now (call before the app exits; otherwise up to a minute
@@ -1341,6 +1352,27 @@ fn tick(s: &mut State, mut msg: InfoTraffic, hosts: Vec<HostMessage>) {
 }
 
 /// Adds this tick's per-connection bytes to the history, by app, service and network.
+/// Reports one connection's second of traffic to the AI activity engine.
+#[cfg(feature = "ai")]
+fn ai_note(k: &AddressPortPair, outgoing: bool, app: &str, host: Option<&evidence::Hostname>, bytes: (u64, u64), now: u64) {
+    let (local, remote) = if outgoing {
+        ((k.src_ip, k.src_port), (k.dst_ip, k.dst_port))
+    } else {
+        ((k.dst_ip, k.dst_port), (k.src_ip, k.src_port))
+    };
+    if let (Some(lp), Some(rp)) = (local.1, remote.1) {
+        ai::note(
+            (local.0, lp, remote.0, rp, k.protocol == crate::Protocol::Udp),
+            app,
+            host.map(|h| h.name.as_str()),
+            ai::is_private(remote.0),
+            bytes.0,
+            bytes.1,
+            now,
+        );
+    }
+}
+
 fn record_history(s: &mut State, msg: &InfoTraffic) {
     let now = unix_now();
     let tick = Bandwidth::from_data(&msg.tot_data_info);
@@ -1389,7 +1421,7 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
         }
         let outgoing = v.traffic_direction == TrafficDirection::Outgoing;
         let remote = if outgoing { (k.dst_ip, k.dst_port) } else { (k.src_ip, k.src_port) };
-        let (_, id) = identify_connection(s, &ev, &k, v);
+        let (hostname, id) = identify_connection(s, &ev, &k, v);
         let network = s
             .addresses_resolved
             .get(&remote.0)
@@ -1407,6 +1439,10 @@ fn record_history(s: &mut State, msg: &InfoTraffic) {
             s.history.note_app(&app, &name.name, &v.program.path(), name.windows);
         }
         let key = id.key();
+        #[cfg(feature = "ai")]
+        ai_note(&k, outgoing, &app, hostname.as_ref(), (bytes_in, bytes_out), now);
+        #[cfg(not(feature = "ai"))]
+        let _ = hostname;
         s.activity.record(activity::Sample {
             unix: now,
             app: app.clone(),

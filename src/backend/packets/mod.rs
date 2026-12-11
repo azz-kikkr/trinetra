@@ -186,7 +186,7 @@ pub fn tap(header: &PacketHeader, data: &[u8], link_type: LinkType) {
     }
 }
 
-fn link_dlt(l: LinkType) -> i32 {
+pub(crate) fn link_dlt(l: LinkType) -> i32 {
     match l {
         LinkType::Null(t)
         | LinkType::Ethernet(t)
